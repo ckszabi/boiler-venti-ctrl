@@ -133,9 +133,8 @@ class Controller {
     if (burn_trend_ == BurnTrend::Observing || burn_trend_ == BurnTrend::NearSetpoint)
       cooling_eligible_ = false;
 
-    // Once fading is suspected, keep limiting the TECH request even when the
-    // flue temperature falls below the normal observation band. Releasing to
-    // base here makes the TECH fan chase the full water target during burnout.
+    // Suspicion holds the current TECH request even below the observation
+    // band. Only confirmed cooling permits a further reduction.
     const bool fade_protection = fading();
     const bool cooling_trial = fade_protection || (stepped_ && requested_ < config.base &&
         (burn_trend_ == BurnTrend::FlueFalling || fading())) ||
@@ -158,7 +157,8 @@ class Controller {
     if (cooling_trial) {
       hot_timer_.running = false;
       cold_timer_.running = false;
-      if (fading() && (!stepped_ || now - last_change_ >= std::max(config.dwell_ms, config.settle_ms)) &&
+      if (burn_trend_ == BurnTrend::Cooling &&
+          (!stepped_ || now - last_change_ >= std::max(config.dwell_ms, config.settle_ms)) &&
           requested_ - 1 >= floor) return change(-1, now, floor, Reason::CoolingLower);
       return {requested_, floor, Reason::CoolingHold};
     }
