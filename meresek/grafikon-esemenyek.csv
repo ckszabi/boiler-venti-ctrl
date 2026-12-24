@@ -1,0 +1,15 @@
+source,clock_hh_mm,event,fan_before_pct,fan_after_pct,flue_c,water_c
+1000050966,21:20,door_open_peak,,100,,
+1000050966,23:15,fan_returns,61,70,160,
+1000050966,01:25,fan_off,70,0,,
+1000050967,07:15,fan_peak,0,100,,
+1000050967,11:55,fan_peak,70,100,,
+1000050967,16:20,fan_off,70,0,,
+1000050967,21:45,fan_peak,0,100,,
+1000050968,20:00,fan_reduction,70,,,85
+1000050968,22:00,fan_returns,0,70,135,79
+1000050968,22:40,fan_off,,0,,
+1000050969,15:40,reload_owner_confirmed,70,100,,
+1000050969,18:56,reload_owner_confirmed,70,100,130,74
+1000050969,19:14,flue_peak,,,250,
+1000050969,20:02,fan_off,70,0,124,71

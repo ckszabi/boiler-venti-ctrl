@@ -1,0 +1,230 @@
+# Include this package from the existing ESP8266 D1 mini configuration.
+esphome:
+  devices:
+    - id: tech_boiler_device
+      name: "Kazánszabályozó"
+      relation: child
+  includes:
+    - kazan/boiler_shadow.h
+
+esp8266:
+  restore_from_flash: true
+
+number:
+  - platform: template
+    id: tech_flue_target
+    name: "Füstgáz célérték"
+    device_id: tech_boiler_device
+    entity_category: config
+    unit_of_measurement: "°C"
+    min_value: 170
+    max_value: 230
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 195
+    set_action: &save_shadow_settings
+      # TemplateNumber queues its preference after calling set_action.
+      - delay: 0ms
+      - lambda: |-
+          if (!esphome::global_preferences->sync()) {
+            ESP_LOGW("boiler_shadow", "Flash sync failed for the shadow settings");
+          }
+
+  - platform: template
+    id: tech_shadow_water_allowance
+    name: "Vízoldali tartalék"
+    device_id: tech_boiler_device
+    entity_category: config
+    unit_of_measurement: "°C"
+    min_value: 0.5
+    max_value: 8
+    step: 0.1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 1.5
+    set_action: *save_shadow_settings
+
+  - platform: template
+    id: tech_control_dwell
+    name: "Kazán normál lépések várakozása"
+    device_id: tech_boiler_device
+    entity_category: config
+    unit_of_measurement: "s"
+    min_value: 20
+    max_value: 120
+    step: 10
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 40
+    set_action: *save_shadow_settings
+
+  - platform: template
+    id: tech_control_max_reduction
+    name: "Kazán maximális alapjelcsökkentés"
+    device_id: tech_boiler_device
+    entity_category: config
+    unit_of_measurement: "°C"
+    min_value: 8
+    max_value: 20
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 20
+    set_action: *save_shadow_settings
+
+script:
+  - id: tech_boiler_decision
+    parameters:
+      target_c: float
+      samples_valid: bool
+      waiting_for_samples: bool
+    then:
+      - lambda: |-
+          // The optional DAC package attaches to this decision.
+          (void) target_c;
+          (void) samples_valid;
+          (void) waiting_for_samples;
+
+sensor:
+  - platform: template
+    name: "Kazán árnyék kért alapjel"
+    device_id: tech_boiler_device
+    id: shadow_requested_ha
+    unit_of_measurement: "°C"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Kazán árnyék alsó határ"
+    device_id: tech_boiler_device
+    id: shadow_floor_ha
+    unit_of_measurement: "°C"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Kazán árnyék szűrt füstgáz"
+    device_id: tech_boiler_device
+    id: shadow_flue_ha
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: never
+    entity_category: diagnostic
+
+  - id: !extend water_temperature
+    on_raw_value:
+      then:
+        - lambda: boiler_shadow::device_controller().update_water(x, millis());
+
+  - id: !extend egt_temperature
+    on_raw_value:
+      then:
+        - lambda: boiler_shadow::device_controller().update_flue(x, millis());
+
+binary_sensor:
+  - platform: template
+    id: tech_control_water_problem
+    name: "Kazán szabályozó vízhőmérő hiba"
+    device_id: tech_boiler_device
+    device_class: problem
+    entity_category: diagnostic
+  - platform: template
+    id: tech_control_flue_problem
+    name: "Kazán szabályozó füstgázmérő hiba"
+    device_id: tech_boiler_device
+    device_class: problem
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    id: tech_control_water_health
+    name: "Kazán szabályozó vízhőmérő állapota"
+    device_id: tech_boiler_device
+    entity_category: diagnostic
+  - platform: template
+    id: tech_control_flue_health
+    name: "Kazán szabályozó füstgázmérő állapota"
+    device_id: tech_boiler_device
+    entity_category: diagnostic
+  - platform: template
+    id: shadow_reason_ha
+    name: "Kazán árnyék döntés oka"
+    device_id: tech_boiler_device
+    entity_category: diagnostic
+  - platform: template
+    id: shadow_trend_ha
+    name: "Kazán árnyék égési trend"
+    device_id: tech_boiler_device
+    entity_category: diagnostic
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto read_setting = [](const esphome::number::Number *setting, float fallback) {
+            const float saved = setting->state;
+            return std::isfinite(saved) && saved >= setting->traits.get_min_value() &&
+                saved <= setting->traits.get_max_value() ? saved : fallback;
+          };
+          const float flue_target = read_setting(id(tech_flue_target), 195.0f);
+          const float water_allowance = read_setting(id(tech_shadow_water_allowance), 1.5f);
+          const float max_reduction = read_setting(id(tech_control_max_reduction), 20.0f);
+          const auto dwell_ms = static_cast<uint32_t>(1000.0f * read_setting(id(tech_control_dwell), 40.0f));
+          // Allow 10 s for Sigma and an additional 60 s for a thermal response.
+          const boiler_shadow::Parameters config{85, 70, max_reduction, water_allowance, flue_target,
+                                                 dwell_ms, 120000, 70000, 65};
+          static auto previous_trend = boiler_shadow::BurnTrend::Observing;
+          static auto previous_reason = boiler_shadow::Reason::Waiting;
+          static float previous_request = NAN;
+          static float previous_target = NAN;
+          static float previous_allowance = NAN;
+          static uint32_t last_log = 0;
+          const uint32_t now = millis();
+          auto &controller = boiler_shadow::device_controller();
+          const auto decision = controller.evaluate(now, config);
+          const auto publish_health = [](boiler_shadow::SampleHealth health, auto *problem, auto *diagnostic) {
+            const bool failed = boiler_shadow::sample_problem(health);
+            const char *label = boiler_shadow::sample_health_name(health);
+            if (!problem->has_state() || problem->state != failed) problem->publish_state(failed);
+            if (!diagnostic->has_state() || diagnostic->state != label) diagnostic->publish_state(label);
+          };
+          publish_health(controller.water_health(now), id(tech_control_water_problem), id(tech_control_water_health));
+          publish_health(controller.flue_health(now), id(tech_control_flue_problem), id(tech_control_flue_health));
+          const bool waiting_for_samples = decision.reason == boiler_shadow::Reason::Waiting;
+          const bool samples_valid = !waiting_for_samples &&
+              decision.reason != boiler_shadow::Reason::Sensor;
+          id(tech_boiler_decision).execute(decision.requested, samples_valid, waiting_for_samples);
+          static uint32_t last_publish = 0;
+          if (now - last_publish >= 15000 || decision.reason != previous_reason ||
+              decision.requested != previous_request || controller.burn_trend() != previous_trend) {
+            id(shadow_requested_ha).publish_state(decision.requested);
+            id(shadow_floor_ha).publish_state(decision.floor);
+            id(shadow_flue_ha).publish_state(decision.reason == boiler_shadow::Reason::Sensor ||
+                decision.reason == boiler_shadow::Reason::Waiting ? NAN : controller.flue());
+            id(shadow_reason_ha).publish_state(boiler_shadow::reason_name(decision.reason));
+            id(shadow_trend_ha).publish_state(boiler_shadow::burn_trend_name(controller.burn_trend()));
+            last_publish = now;
+          }
+          if (decision.reason != previous_reason || decision.requested != previous_request ||
+              flue_target != previous_target || water_allowance != previous_allowance ||
+              controller.burn_trend() != previous_trend ||
+              now - last_log >= 15000) {
+            ESP_LOGI("boiler_shadow", "water=%.1f flue=%.1f target=%.0f candidate=%.0f floor=%.0f water_allowance=%.1f max_reduction=%.0f dwell_ms=%lu reason=%s fading=%d burn_trend=%s",
+                     controller.water(), controller.flue(), flue_target, decision.requested, decision.floor, water_allowance,
+                     max_reduction, static_cast<unsigned long>(dwell_ms),
+                     boiler_shadow::reason_name(decision.reason), int(controller.fading()),
+                     boiler_shadow::burn_trend_name(controller.burn_trend()));
+            previous_trend = controller.burn_trend();
+            previous_reason = decision.reason;
+            previous_request = decision.requested;
+            previous_target = flue_target;
+            previous_allowance = water_allowance;
+            last_log = now;
+          }

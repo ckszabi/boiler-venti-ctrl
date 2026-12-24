@@ -1,0 +1,120 @@
+# Include together with tech-boiler-shadow.yaml. Replaces dfr1071-teszt.yaml.
+esphome:
+  includes:
+    - kazan/boiler_dac_calibration.h
+
+i2c:
+  id: tech_dac_bus
+  sda: D2
+  scl: D1
+  scan: true
+
+gp8403:
+  id: tech_dac
+  i2c_id: tech_dac_bus
+  address: 0x58
+  voltage: 10V
+  model: GP8413
+
+output:
+  - platform: gp8403
+    id: tech_dac_output
+    gp8403_id: tech_dac
+    channel: 0
+
+switch:
+  - platform: template
+    id: tech_dac_enable
+    name: "Kazán automatikus DAC"
+    device_id: tech_boiler_device
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_state:
+      - delay: 0ms
+      - lambda: |-
+          if (!esphome::global_preferences->sync()) {
+            ESP_LOGW("boiler_dac", "Flash sync failed for automatic DAC switch state");
+          }
+
+sensor:
+  - platform: template
+    id: tech_dac_planned_voltage
+    name: "Kazán tervezett DAC-feszültség"
+    device_id: tech_boiler_device
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    update_interval: never
+    entity_category: diagnostic
+
+  - platform: template
+    id: tech_dac_requested_voltage
+    name: "Kazán utolsó kért DAC-feszültség"
+    device_id: tech_boiler_device
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    update_interval: never
+    entity_category: diagnostic
+
+  - platform: template
+    id: tech_dac_requested_target
+    name: "Kazán utolsó kért DAC-alapjel"
+    device_id: tech_boiler_device
+    unit_of_measurement: "°C"
+    accuracy_decimals: 0
+    update_interval: never
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: template
+    id: tech_dac_problem
+    name: "Kazán automatikus DAC hiba"
+    device_id: tech_boiler_device
+    device_class: problem
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    id: tech_dac_status
+    name: "Kazán automatikus DAC állapota"
+    device_id: tech_boiler_device
+    entity_category: diagnostic
+
+script:
+  - id: !extend tech_boiler_decision
+    then:
+      - lambda: |-
+          const float voltage = samples_valid ? boiler_dac::command_voltage(target_c) : NAN;
+          static bool was_writing = false;
+          auto *planned = id(tech_dac_planned_voltage);
+          if (!planned->has_state() || (std::isnan(planned->state) != std::isnan(voltage)) ||
+              (std::isfinite(voltage) && planned->state != voltage))
+            planned->publish_state(voltage);
+
+          const bool enabled = id(tech_dac_enable).state;
+          const bool can_write = enabled && std::isfinite(voltage);
+          const bool has_problem = enabled && !waiting_for_samples && !can_write;
+          auto *problem = id(tech_dac_problem);
+          if (!problem->has_state() || problem->state != has_problem)
+            problem->publish_state(has_problem);
+
+          const char *status = "Aktív";
+          if (!enabled) status = "Kézzel kikapcsolva";
+          else if (waiting_for_samples) status = "Első mintákra vár";
+          else if (!samples_valid) status = "Szünet: szenzoradat hiányzik vagy érvénytelen";
+          else if (!can_write) status = "Szünet: alapjel a kalibráción kívül";
+          auto *diagnostic = id(tech_dac_status);
+          if (!diagnostic->has_state() || diagnostic->state != status) {
+            diagnostic->publish_state(status);
+            ESP_LOGI("boiler_dac", "%s", status);
+          }
+          if (!can_write) {
+            was_writing = false;
+            return;
+          }
+          if (!was_writing || id(tech_dac_requested_voltage).state != voltage) {
+            id(tech_dac_output).set_level(voltage / 10.0f);
+            id(tech_dac_requested_voltage).publish_state(voltage);
+            id(tech_dac_requested_target).publish_state(target_c);
+            ESP_LOGI("boiler_dac", "Request %.3f V for %.0f C", voltage, target_c);
+          }
+          was_writing = true;
