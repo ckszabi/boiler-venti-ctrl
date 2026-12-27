@@ -6,7 +6,7 @@
 
 namespace boiler_shadow {
 
-enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease };
+enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease, AnticipateLower };
 enum class BurnTrend : uint8_t { Observing, NearSetpoint, FlueFalling, Suspected, Cooling };
 enum class SampleHealth : uint8_t { Ok, Waiting, Missing, Invalid, Stale };
 
@@ -67,6 +67,7 @@ inline const char *reason_name(Reason reason) {
     case Reason::CoolingLower: return "cooling-lower";
     case Reason::FadeHold: return "fade-end-hold";
     case Reason::ReloadRelease: return "reload-release";
+    case Reason::AnticipateLower: return "anticipate-lower";
   }
   return "unknown";
 }
@@ -130,10 +131,13 @@ class Controller {
       cooling_eligible_ = false;
       stepped_ = false;
       fade_hold_ = false;
+      slope_started_ = false;
+      flue_slope_ = 0;
       reset_trend();
       return release(config, sample_problem(water_status) || sample_problem(flue_status)
                                  ? Reason::Sensor : Reason::Waiting, NAN);
     }
+    update_slope(now);
     const bool full_fan_demand = requested_ - water_.value >= config.sigma_full_fan_delta;
     const float near_limit = config.base - config.water_allowance;
     const bool still_near = burn_trend_ == BurnTrend::NearSetpoint && water_.value > near_limit - 1;
@@ -185,6 +189,11 @@ class Controller {
         return change(minimum_request - requested_, now, floor, Reason::WaterFloorRaise);
       return {requested_, floor, Reason::FadeHold};
     }
+    // Anticipate overshoot: above the flue target and still rising fast
+    // enough to pass the hot band within the lookahead.
+    const float predicted = filtered_flue_ + std::max(0.0f, flue_slope_) * LOOKAHEAD_MIN;
+    const bool rising_hot = !cooling_trial && filtered_flue_ > config.flue_target &&
+        flue_slope_ >= MIN_RISE_PER_MIN && predicted > config.flue_target + 5;
     const bool qualified = fade_protection || phase_timer_.held(true, now, config.qualify_ms);
     if (requested_ < minimum_request) {
       // Protect the water margin immediately and keep the observation window.
@@ -210,6 +219,11 @@ class Controller {
     const bool cold = cold_timer_.held((own_throttle || !fading()) && filtered_flue_ < config.flue_target - 5,
                                        now, config.dwell_ms);
     if (!can_step) return {requested_, floor, Reason::Hold};
+    if (rising_hot && requested_ - 1 >= floor) {
+      const float step = std::min(predicted > config.flue_target + 15 ? 2.0f : 1.0f,
+                                  std::floor(requested_ - floor));
+      return change(-step, now, floor, Reason::AnticipateLower);
+    }
     if (hot && requested_ - 1 >= floor) return change(-1, now, floor, Reason::Lower);
     if (cold && requested_ < config.base) return change(1, now, floor, Reason::Raise);
     return {requested_, floor, hot ? Reason::WaterLimit : Reason::Hold};
@@ -220,8 +234,24 @@ class Controller {
   bool full_fan_demand(uint32_t now, float sigma_delta) const {
     return started_ && water_.fresh(now, WATER_AGE_MS) && requested_ - water_.value >= sigma_delta;
   }
+  float flue_slope() const { return flue_slope_; }
 
  private:
+  void update_slope(uint32_t now) {
+    if (!slope_started_) {
+      slope_started_ = true;
+      slope_ref_ = filtered_flue_;
+      slope_at_ = now;
+      flue_slope_ = 0;
+      return;
+    }
+    const uint32_t elapsed = now - slope_at_;
+    if (elapsed < SLOPE_WINDOW_MS) return;
+    flue_slope_ = (filtered_flue_ - slope_ref_) * 60000.0f / static_cast<float>(elapsed);
+    slope_ref_ = filtered_flue_;
+    slope_at_ = now;
+  }
+
   void reset_trend() {
     trend_started_ = armed_ = false;
     burn_trend_ = BurnTrend::Observing;
@@ -281,6 +311,11 @@ class Controller {
   static constexpr uint32_t FLUE_AGE_MS = 20000;
   // Trial value: the Dec 24 afternoon rebound after burn-out was about 7 °C.
   static constexpr float RELOAD_RISE_C = 20;
+  // Trial values: logged overshoots rose 4-16 °C/min and peaked 2-9 min
+  // after crossing the flue target.
+  static constexpr uint32_t SLOPE_WINDOW_MS = 30000;
+  static constexpr float LOOKAHEAD_MIN = 3;
+  static constexpr float MIN_RISE_PER_MIN = 1;
 
   struct Sample {
     float value{0};
@@ -362,6 +397,10 @@ class Controller {
   bool cooling_eligible_{false};
   bool fade_hold_{false};
   float fade_trough_{0};
+  bool slope_started_{false};
+  float slope_ref_{0};
+  uint32_t slope_at_{0};
+  float flue_slope_{0};
 };
 
 // Keep the controller out of the ESPHome-generated component declarations.

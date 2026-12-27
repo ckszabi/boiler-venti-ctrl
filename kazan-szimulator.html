@@ -218,6 +218,11 @@ const WATER_MAX_AGE = 30;
 const MODEL_QUALIFY_SECONDS = 120;
 // Trial value: the Dec 24 afternoon rebound after burn-out was about 7 °C.
 const MODEL_RELOAD_RISE = 20;
+// Trial values: logged overshoots rose 4-16 °C/min and peaked 2-9 min after
+// crossing the flue target.
+const MODEL_SLOPE_WINDOW = 30;
+const MODEL_LOOKAHEAD_MIN = 3;
+const MODEL_MIN_RISE = 1;
 
 function coolingAllowsStep(trend, confirmCooling) {
   return trend === 'both-cooling' || (!confirmCooling && trend === 'suspected-fade');
@@ -344,6 +349,15 @@ function chooseSetpoint(state, input, settings) {
   const floor = Math.ceil(Math.max(MODEL_MIN_SETPOINT, input.sampledWater + settings.margin,
     maxSetpoint - (settings.maxReduction ?? MODEL_MAX_REDUCTION)));
   const coolingMode = settings.coolingMode ?? 'current';
+  if (!input.sampleFresh || input.linkOpen) {
+    state.slopeAt = null;
+    state.slope = 0;
+  } else if (state.slopeAt == null) {
+    Object.assign(state, { slopeRef: input.filteredGas, slopeAt: input.time, slope: 0 });
+  } else if (input.time - state.slopeAt >= MODEL_SLOPE_WINDOW) {
+    state.slope = (input.filteredGas - state.slopeRef) * 60 / (input.time - state.slopeAt);
+    Object.assign(state, { slopeRef: input.filteredGas, slopeAt: input.time });
+  }
   if (!input.sampleFresh || input.burnTrend === 'observing' || input.burnTrend === 'near-setpoint')
     state.coolingEligible = false;
   if (state.requested >= maxSetpoint) state.fadeHold = false;
@@ -402,6 +416,11 @@ function chooseSetpoint(state, input, settings) {
     return { floor, reason: 'water-floor-raise' };
   }
   if (floor >= maxSetpoint) return { floor, reason: 'water-limit' };
+  // Anticipate overshoot: above the flue target and still rising fast enough
+  // to pass the hot band within the lookahead.
+  const predicted = input.filteredGas + Math.max(0, state.slope ?? 0) * MODEL_LOOKAHEAD_MIN;
+  const risingHot = !coolingTrial && input.filteredGas > settings.target &&
+    (state.slope ?? 0) >= MODEL_MIN_RISE && predicted > settings.target + 5;
   if (!input.fading && input.time - state.phaseSince < MODEL_QUALIFY_SECONDS)
     return { floor, reason: 'qualifying' };
   if (input.burnTrend === 'flue-falling') state.coolingEligible = true;
@@ -424,6 +443,12 @@ function chooseSetpoint(state, input, settings) {
   state.hotSince = input.filteredGas > settings.target + 5 ? (state.hotSince ?? input.time) : null;
   state.coldSince = (ownThrottle || !input.fading) && input.filteredGas < settings.target - 5 ? (state.coldSince ?? input.time) : null;
   if (state.hotSince !== null && state.requested - 1 < floor) return { floor, reason: 'hot-water-limit' };
+  if (canStep && risingHot && state.requested - 1 >= floor) {
+    state.requested -= Math.min(predicted > settings.target + 15 ? 2 : 1, Math.floor(state.requested - floor));
+    state.hasLimited = true;
+    state.changedAt = input.time;
+    return { floor, reason: 'anticipate-lower' };
+  }
   if (canStep && state.hotSince !== null && input.time - state.hotSince >= settings.dwell) {
     state.requested -= 1;
     state.hasLimited = true;
@@ -732,6 +757,7 @@ function updateStatus(current) {
   else if (current.reason === 'cooling-lower')
     label = `Leégéskövetés: az alapjel ${fmt.format(current.requested)} °C-ra csökkent a hűlő víz mellett.`;
   else if (current.reason === 'lower') label = 'Magas füstgáz: az alapjel egy lépéssel csökkent.';
+  else if (current.reason === 'anticipate-lower') label = 'A füsthő a cél fölött gyorsan emelkedik: előretekintő csökkentés a csúcs előtt.';
   else if (current.reason === 'raise') label = 'Alacsonyabb füstgáz: az alapjel egy lépéssel emelkedett.';
   if (current.burnTrend === 'near-setpoint') label += ' Célérték közeli vízhő. A leégés megítélése szünetel.';
   if (current.burnTrend === 'flue-falling') label += ' Esik a füsthő. A víz még nem erősíti meg a leégésgyanút.';
@@ -755,7 +781,8 @@ const reasons = {
   hold: 'Alapjel tartása', lower: 'Alapjel csökkentése', raise: 'Alapjel emelése',
   'water-limit': 'Vízoldali korlát', 'water-floor-raise': 'Emelés a vízoldali határig',
   'cooling-hold': 'Tartás hűlés közben', 'cooling-lower': 'Csökkentés hűlés közben',
-  'fade-end-hold': 'Alacsony alapjel tartása leégés után', 'reload-release': 'Új tüzelés: teljes alapjel'
+  'fade-end-hold': 'Alacsony alapjel tartása leégés után', 'reload-release': 'Új tüzelés: teljes alapjel',
+  'anticipate-lower': 'Előretekintő csökkentés'
 };
 const loggedNumber = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 2 });
 
