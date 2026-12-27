@@ -248,7 +248,23 @@ A Home Assistant a két csomag entitásait az ESPHome alatt külön **Kazánszab
 
 A HA-ban a **Kazán automatikus DAC** kapcsoló alapértéke BE. Az ESP újraindításkor visszaállítja a mentett BE vagy KI állapotot. Bekapcsolt állapotban az első használható döntésig vár a DAC-paranccsal. A tervezett alapjel és a hozzá számolt feszültség kikapcsolva is látható, ha a döntéshez szükséges adatok érvényesek. Az utoljára kiküldött kérés külön entitásokon jelenik meg és az ESPHome naplóba is bekerül. Ezekhez fizikai visszamérés vagy TECH MQTT-visszaigazolás még nem kapcsolódik.
 
-A köztes alapjelekhez a szoftver a 0–10 V-os HA-parancsokhoz tartozó TECH-leolvasások között interpolál. A 85 °C-os üzemi alapjelhez számolt 9,5 V becslés, amelyet az automatikus próba előtt kézi üzemben ellenőrizni kell a TECH kijelzőjén. Leégéskor a meglévő „Alapjel követi a vízhőt” logika lépcsőz lefelé a vízoldali határig, amíg az erre jogosító feltételek fennállnak. A termikus válaszra szánt minimális idő 70 s.
+A köztes alapjelekhez a szoftver a 0–10 V-os HA-parancsokhoz tartozó TECH-leolvasások között interpolál. A 85 °C-os üzemi alapjelhez számolt 9,5 V becslés, amelyet az automatikus próba előtt kézi üzemben ellenőrizni kell a TECH kijelzőjén. Leégéskor a meglévő „Alapjel követi a vízhőt” logika lépcsőz lefelé a vízoldali határig, amíg az erre jogosító feltételek fennállnak.
+
+A HA **Kazán normál lépések várakozása** beállítása adja a füsthőeltérés megerősítési idejét és a két normál alapjellépés közötti minimumot, beleértve a leégési csökkentést. Ez állítható minimum (20–120 s), nem fix ütem: letelte után csak akkor jön lépés, ha a mérések indokolják. Megmarad a mentett érték; új telepítésnél 40 s az alapérték. Nincs külön fix 70 s-os várakozás. A vízoldali védelem és a szenzorhibák ellenőrzése továbbra is másodpercenként fut, a normál várakozástól függetlenül.
+
+Ha a vezérlő megerősített leégés (`both-cooling`) miatt már csökkentette az alapjelet, a leégés végén vagy a megfigyelési ablak elhagyásakor nem adja vissza a teljes alapjelet: megtartja az elért alacsony értéket (`fade-end-hold`). A vízoldali alsó határ ekkor is emelheti a kérést. Ha a szűrt füsthő legalább 20 °C-kal a leégés alatti mélypont fölé emelkedik, a vezérlő ezt új tüzelésnek veszi, és visszaadja a teljes alapjelet (`reload-release`), hogy a Sigma erős begyújtási huzatot adhasson. A 20 °C próbaérték: a december 24-i délutáni naplóban a leégés utáni rövid visszapattanás kb. 7 °C volt. Szenzorhiba vagy hiányzó minta továbbra is azonnal visszaadja a teljes alapjelet.
+
+### 2026-12-27 – Leégésfelismerés saját visszaszabályozás mellett
+
+A korábbi változat minden másodpercben törölte a még meg nem erősített leégési trendet, ha a kért alapjel kevesebb mint a beállított Sigma-sávval (alapértelmezés 8 °C) volt a vízhő fölött. Emiatt 77–85 °C-os kazánvíznél, illetve a vezérlő saját alapjelcsökkentése után a leégés felismerése késett vagy elmaradt. A C++ visszajátszás három tesztje ezt mutatta.
+
+Az új változat folyamatosan figyeli a trendet. A Sigma-sáv a döntéseket korlátozza, a megfigyelést nem:
+
+- Ha a saját csökkentés vitte a Sigmát a visszaszabályozási sávba, és a füsthő esik, a vezérlő lépésenként visszaemeli az alapjelet, amíg a teljes ventilátorigény vissza nem áll.
+- Leégésgyanú (`suspected-fade`) és megerősítés (`both-cooling`) csak teljes Sigma-igény mellett jöhet létre, így a saját visszaszabályozás okozta hűlés nem számít leégésnek.
+- Megerősített együttes hűléskor a vezérlő a beállított minimum várakozással lépésenként csökkent a vízoldali határig.
+
+A javítás C++ szintetikus próbáiban és a szimulátorban ellenőrzött; valós kazánüzemben még nem.
 
 Kikapcsoláskor vagy érzékelőhibánál az automatikus írás leáll. A HA-ban a **Kazán automatikus DAC állapota** mutatja, hogy kézi kikapcsolás vagy szenzoradat miatti szünet történt. Szenzorhiba után a kód újraértékeli az égést, és érvényes mintákkal magától folytatja a parancsküldést, ha a kapcsoló BE állásban maradt. Az első új parancs lehet az üzemi alapjel. Kézi KI állásban a helyreálló szenzoradat sem engedélyezi a kimenetet.
 

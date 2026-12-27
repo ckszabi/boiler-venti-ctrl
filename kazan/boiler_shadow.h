@@ -6,7 +6,7 @@
 
 namespace boiler_shadow {
 
-enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower };
+enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease };
 enum class BurnTrend : uint8_t { Observing, NearSetpoint, FlueFalling, Suspected, Cooling };
 enum class SampleHealth : uint8_t { Ok, Waiting, Missing, Invalid, Stale };
 
@@ -33,7 +33,6 @@ struct Parameters {
   float flue_target;
   uint32_t dwell_ms;
   uint32_t qualify_ms;
-  uint32_t settle_ms;
   float minimum_setpoint{70};
   float sigma_full_fan_delta{8};
 };
@@ -66,6 +65,8 @@ inline const char *reason_name(Reason reason) {
     case Reason::Raise: return "raise";
     case Reason::CoolingHold: return "cooling-hold";
     case Reason::CoolingLower: return "cooling-lower";
+    case Reason::FadeHold: return "fade-end-hold";
+    case Reason::ReloadRelease: return "reload-release";
   }
   return "unknown";
 }
@@ -128,63 +129,87 @@ class Controller {
     if (water_status != SampleHealth::Ok || flue_status != SampleHealth::Ok) {
       cooling_eligible_ = false;
       stepped_ = false;
+      fade_hold_ = false;
       reset_trend();
       return release(config, sample_problem(water_status) || sample_problem(flue_status)
                                  ? Reason::Sensor : Reason::Waiting, NAN);
     }
-    // A fade candidate must begin while Sigma is still being asked for full
-    // output. If our own lower setpoint enters Sigma's taper band before fade
-    // confirmation, clear the candidate and let cold-gas control recover.
-    // Once cooling was confirmed under full demand, keep that decision while
-    // following the fade down.
     const bool full_fan_demand = requested_ - water_.value >= config.sigma_full_fan_delta;
     const float near_limit = config.base - config.water_allowance;
     const bool still_near = burn_trend_ == BurnTrend::NearSetpoint && water_.value > near_limit - 1;
     if (water_.value >= near_limit || still_near) {
       reset_trend();
       burn_trend_ = BurnTrend::NearSetpoint;
-    } else if (!full_fan_demand && burn_trend_ != BurnTrend::Cooling) {
-      reset_trend();
     } else {
       if (burn_trend_ == BurnTrend::NearSetpoint) burn_trend_ = BurnTrend::Observing;
-      observe_trend(now, config.flue_target);
+      observe_trend(now, config.flue_target, full_fan_demand);
     }
     if (burn_trend_ == BurnTrend::Observing || burn_trend_ == BurnTrend::NearSetpoint)
       cooling_eligible_ = false;
 
+    if (fade_hold_) {
+      fade_trough_ = std::min(fade_trough_, filtered_flue_);
+      if (filtered_flue_ >= fade_trough_ + RELOAD_RISE_C) {
+        // A sustained rise above the burn-out trough means a new load:
+        // return the full setpoint so Sigma can give ignition draft.
+        fade_hold_ = false;
+        cooling_eligible_ = false;
+        reset_trend();
+        return release(config, Reason::ReloadRelease, NAN);
+      }
+    }
+
+    // When our own reduction has put Sigma into its taper band, falling flue
+    // may be self-inflicted. Keep observing the trend, but raise the setpoint
+    // to restore full fan demand instead of holding or lowering it. Only
+    // confirmed cooling (which requires full demand) follows the fade down.
+    const bool own_throttle = !full_fan_demand && requested_ < config.base &&
+        burn_trend_ != BurnTrend::Cooling;
     // Suspicion holds the current TECH request even below the observation
     // band. Only confirmed cooling permits a further reduction.
-    const bool fade_protection = fading();
-    const bool cooling_trial = fade_protection || (stepped_ && requested_ < config.base &&
+    const bool fade_protection = fading() && !own_throttle;
+    const bool cooling_trial = !own_throttle && (fade_protection || (stepped_ && requested_ < config.base &&
         (burn_trend_ == BurnTrend::FlueFalling || fading())) ||
-        (cooling_eligible_ && (water_.value >= config.minimum || requested_ < config.base));
-    if (!cooling_trial && (water_.value < config.minimum || filtered_flue_ < config.flue_target - 20)) {
-      return release(config, Reason::Phase, NAN);
-    }
+        (cooling_eligible_ && (water_.value >= config.minimum || requested_ < config.base)));
     const float floor = std::ceil(std::max({config.minimum_setpoint, water_.value + config.water_allowance,
                                           config.base - config.max_reduction}));
-    const bool qualified = fade_protection || phase_timer_.held(true, now, config.qualify_ms);
     const float minimum_request = std::min(floor, config.base);
+    if (requested_ >= config.base) fade_hold_ = false;
+    if (!cooling_trial && (water_.value < config.minimum || filtered_flue_ < config.flue_target - 20)) {
+      // After a confirmed burn-out, keep the reduced request instead of
+      // returning to the factory setpoint. The water margin still applies.
+      if (!fade_hold_) return release(config, Reason::Phase, NAN);
+      hot_timer_.running = false;
+      cold_timer_.running = false;
+      if (requested_ < minimum_request)
+        return change(minimum_request - requested_, now, floor, Reason::WaterFloorRaise);
+      return {requested_, floor, Reason::FadeHold};
+    }
+    const bool qualified = fade_protection || phase_timer_.held(true, now, config.qualify_ms);
     if (requested_ < minimum_request) {
       // Protect the water margin immediately and keep the observation window.
       return change(minimum_request - requested_, now, floor, Reason::WaterFloorRaise);
     }
     if (floor >= config.base) return {requested_, floor, Reason::WaterLimit};
-    if (!qualified) return {config.base, floor, Reason::Qualifying};
+    if (!qualified) return {requested_, floor, Reason::Qualifying};
     if (burn_trend_ == BurnTrend::FlueFalling) cooling_eligible_ = true;
 
+    const bool can_step = !stepped_ || now - last_change_ >= config.dwell_ms;
     if (cooling_trial) {
       hot_timer_.running = false;
       cold_timer_.running = false;
-      if (burn_trend_ == BurnTrend::Cooling &&
-          (!stepped_ || now - last_change_ >= std::max(config.dwell_ms, config.settle_ms)) &&
-          requested_ - 1 >= floor) return change(-1, now, floor, Reason::CoolingLower);
+      if (burn_trend_ == BurnTrend::Cooling && can_step && requested_ - 1 >= floor) {
+        if (!fade_hold_) fade_trough_ = filtered_flue_;
+        fade_hold_ = true;
+        return change(-1, now, floor, Reason::CoolingLower);
+      }
       return {requested_, floor, Reason::CoolingHold};
     }
 
     const bool hot = hot_timer_.held(filtered_flue_ > config.flue_target + 5, now, config.dwell_ms);
-    const bool cold = cold_timer_.held(!fading() && filtered_flue_ < config.flue_target - 5, now, config.dwell_ms);
-    if (stepped_ && now - last_change_ < std::max(config.dwell_ms, config.settle_ms)) return {requested_, floor, Reason::Hold};
+    const bool cold = cold_timer_.held((own_throttle || !fading()) && filtered_flue_ < config.flue_target - 5,
+                                       now, config.dwell_ms);
+    if (!can_step) return {requested_, floor, Reason::Hold};
     if (hot && requested_ - 1 >= floor) return change(-1, now, floor, Reason::Lower);
     if (cold && requested_ < config.base) return change(1, now, floor, Reason::Raise);
     return {requested_, floor, hot ? Reason::WaterLimit : Reason::Hold};
@@ -204,7 +229,7 @@ class Controller {
     active_timer_.running = false;
   }
 
-  void observe_trend(uint32_t now, float flue_target) {
+  void observe_trend(uint32_t now, float flue_target, bool full_fan_demand) {
     const float gap = filtered_flue_ - water_.value;
     if (gap < 8 && burn_trend_ == BurnTrend::Observing) { reset_trend(); return; }
     if (active_timer_.held(gap >= 70 && filtered_flue_ >= 150, now, 120000)) armed_ = true;
@@ -227,10 +252,10 @@ class Controller {
       const float water_drop = cooling_start_water_ - water_.value;
       if (water_drop <= 0.5f) {
         burn_trend_ = BurnTrend::FlueFalling;
-      } else if (now - cooling_started_at_ >= 300000 && water_drop >= 2 &&
+      } else if (full_fan_demand && now - cooling_started_at_ >= 300000 && water_drop >= 2 &&
                  cooling_start_flue_ - filtered_flue_ >= 8) {
         burn_trend_ = BurnTrend::Cooling;
-      } else if (burn_trend_ == BurnTrend::FlueFalling && water_drop >= 1) {
+      } else if (full_fan_demand && burn_trend_ == BurnTrend::FlueFalling && water_drop >= 1) {
         burn_trend_ = BurnTrend::Suspected;
       }
     }
@@ -254,6 +279,8 @@ class Controller {
   }
   static constexpr uint32_t WATER_AGE_MS = 30000;
   static constexpr uint32_t FLUE_AGE_MS = 20000;
+  // Trial value: the Dec 24 afternoon rebound after burn-out was about 7 °C.
+  static constexpr float RELOAD_RISE_C = 20;
 
   struct Sample {
     float value{0};
@@ -333,6 +360,8 @@ class Controller {
   uint32_t started_at_{0};
   bool stepped_{false};
   bool cooling_eligible_{false};
+  bool fade_hold_{false};
+  float fade_trough_{0};
 };
 
 // Keep the controller out of the ESPHome-generated component declarations.

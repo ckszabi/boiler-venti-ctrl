@@ -214,9 +214,8 @@ interval:
           const float water_allowance = read_setting(id(tech_shadow_water_allowance), 1.5f);
           const float max_reduction = read_setting(id(tech_control_max_reduction), 20.0f);
           const auto dwell_ms = static_cast<uint32_t>(1000.0f * read_setting(id(tech_control_dwell), 40.0f));
-          // Allow 10 s for Sigma and an additional 60 s for a thermal response.
           const boiler_shadow::Parameters config{max_setpoint, 70, max_reduction, water_allowance, flue_target,
-                                                 dwell_ms, 120000, 70000, 65, sigma_taper_delta};
+                                                 dwell_ms, 120000, 65, sigma_taper_delta};
           static auto previous_trend = boiler_shadow::BurnTrend::Observing;
           static auto previous_reason = boiler_shadow::Reason::Waiting;
           static float previous_request = NAN;
