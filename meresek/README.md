@@ -4,7 +4,9 @@
 
 Az [összehasonlító forgatókönyv](../kazan-szimulator.html#ujraeszleles) a [history (2).csv](../history%20%282%29.csv) adataival mutatja a két vezérlőváltozat **számított kérését**. A korábbi kódot a szaggatott barna, az újat a folytonos lila vonal jelöli. Az eseménygombok az új kód trendváltásaihoz ugranak. A naplózott TECH-alapjel külön olvasható, a ventilátorjel kizárólag mérési adat.
 
-A modell 16:00:07-től fut, hogy az előző együttes hűlést is a bemenetekből ismerje fel. A látható időszak 16:50–17:40 (UTC+2). A HA-változásokat a legközelebbi másodpercre kerekíti, a füsthőt 10, a TECH vízhőmérsékletét 20 másodpercenként mintázza. Mindkét változat csak megerősített hűléskor csökkent, 1,5 °C vízoldali tartalékkal, legfeljebb 20 °C-kal, legalább 70 másodpercenként egy fokot. A helyi DS18B20 mérése nem áll rendelkezésre. A hőmérsékletek a két kódhoz azonosak, nem reagálnak a számított alapjelre.
+A modell 16:00:07-től fut, hogy az előző együttes hűlést is a bemenetekből ismerje fel. A látható időszak 16:50–17:40 (UTC+2). A HA-változásokat a legközelebbi másodpercre kerekíti, a füsthőt 10, a TECH vízhőmérsékletét 20 másodpercenként mintázza. Mindkét változat csak megerősített hűléskor csökkent, 1,5 °C vízoldali tartalékkal, legfeljebb 20 °C-kal, legalább 40 másodpercenként egy fokot. A helyi DS18B20 mérése nem áll rendelkezésre. A hőmérsékletek a két kódhoz azonosak, nem reagálnak a számított alapjelre.
+
+A leégés végi tartás óta a 16:56:17-es trendváltáskor egyik változat sem ad vissza 85 °C-ot: mindkettő megtartja az addig elért 75 °C-os kérést a látható időszak végéig, ezért a két görbe itt egybeesik. A kb. 7 °C-os visszapattanás nem éri el az új tüzelés 20 °C-os küszöbét. A korábbi, 85 °C-os visszaugrás és az azt követő újraészlelés a naplózott TECH-alapjelen továbbra is látható.
 
 Az offline adatfájl (`meresek/december-24-delutan.js`) újragenerálása a projekt gyökeréből: `node meresek/ha-naplo.cjs --delutan`.
 

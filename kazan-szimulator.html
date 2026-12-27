@@ -216,6 +216,8 @@ const MODEL_REFERENCE_FAN = 70;
 const WATER_SAMPLE_INTERVAL = 20;
 const WATER_MAX_AGE = 30;
 const MODEL_QUALIFY_SECONDS = 120;
+// Trial value: the Dec 24 afternoon rebound after burn-out was about 7 °C.
+const MODEL_RELOAD_RISE = 20;
 
 function coolingAllowsStep(trend, confirmCooling) {
   return trend === 'both-cooling' || (!confirmCooling && trend === 'suspected-fade');
@@ -302,14 +304,10 @@ function observeBurnTrend(state, time, gas, water, fresh, margin, target,
   state.nearSetpoint = fresh && (water >= nearLimit || (state.nearSetpoint && water > nearLimit - 1));
   if (!fresh) { state.trend = null; return 'observing'; }
   if (state.nearSetpoint) { state.trend = null; return 'near-setpoint'; }
-  // Fade must begin while Sigma is asked for full output. If our own setpoint
-  // reduction enters the taper band before confirmation, clear the candidate
-  // and let cold-gas control recover. Preserve a fade already confirmed under
-  // full demand so it can be followed down deliberately.
-  if (requested - water < sigmaTaperDelta && state.trend?.stage !== 'both-cooling') {
-    state.trend = null;
-    return 'observing';
-  }
+  // Keep observing even when our own reduction has put Sigma into its taper
+  // band. Confirmation still requires full demand, so self-inflicted cooling
+  // can only raise suspicion; the controller then restores full demand.
+  const fullDemand = requested - water >= sigmaTaperDelta;
   if (gap < 8 && (!state.trend || state.trend.stage === 'observing')) {
     state.trend = null;
     return 'observing';
@@ -326,9 +324,9 @@ function observeBurnTrend(state, time, gas, water, fresh, margin, target,
     }
     const waterDrop = t.coolingStartWater - water;
     if (waterDrop <= 0.5) t.stage = 'flue-falling';
-    else if (time - t.coolingStartedAt >= 300 && waterDrop >= 2 && t.coolingStartGas - gas >= 8)
+    else if (fullDemand && time - t.coolingStartedAt >= 300 && waterDrop >= 2 && t.coolingStartGas - gas >= 8)
       t.stage = 'both-cooling';
-    else if (t.stage === 'flue-falling' && waterDrop >= 1) t.stage = 'suspected-fade';
+    else if (fullDemand && t.stage === 'flue-falling' && waterDrop >= 1) t.stage = 'suspected-fade';
   }
   if (time - t.at >= 60) {
     t.count = t.armed && t.gas - gas >= 0.4 && t.gap - gap >= 0.3 ? t.count + 1 : 0;
@@ -348,7 +346,22 @@ function chooseSetpoint(state, input, settings) {
   const coolingMode = settings.coolingMode ?? 'current';
   if (!input.sampleFresh || input.burnTrend === 'observing' || input.burnTrend === 'near-setpoint')
     state.coolingEligible = false;
-  const coolingTrial = coolingMode !== 'current' &&
+  if (state.requested >= maxSetpoint) state.fadeHold = false;
+  if (state.fadeHold && input.sampleFresh && !input.linkOpen) {
+    state.fadeTrough = Math.min(state.fadeTrough, input.filteredGas);
+    if (input.filteredGas >= state.fadeTrough + MODEL_RELOAD_RISE) {
+      // A sustained rise above the burn-out trough means a new load: return
+      // the full setpoint so Sigma can give ignition draft.
+      Object.assign(state, { fadeHold: false, coolingEligible: false, trend: null, requested: maxSetpoint,
+        phaseSince: null, hotSince: null, coldSince: null });
+      return { floor, reason: 'reload-release' };
+    }
+  }
+  // When our own reduction has put Sigma into its taper band, falling flue may
+  // be self-inflicted: raise instead of holding until full demand returns.
+  const ownThrottle = state.requested < maxSetpoint && input.burnTrend !== 'both-cooling' &&
+    state.requested - input.sampledWater < (settings.sigmaTaperDelta ?? 8);
+  const coolingTrial = coolingMode !== 'current' && !ownThrottle &&
     ((state.hasLimited && state.requested < maxSetpoint &&
       (input.burnTrend === 'flue-falling' || input.fading)) ||
      (coolingMode === 'follow' && input.fading) ||
@@ -356,7 +369,22 @@ function chooseSetpoint(state, input, settings) {
       (input.sampledWater >= MODEL_MIN_WATER || state.requested < maxSetpoint)));
   const normalWindow = input.sampledWater >= MODEL_MIN_WATER && input.filteredGas >= settings.target - 20;
   const phaseAllowed = input.phase === 'run' && (normalWindow || coolingTrial);
+  // After a confirmed burn-out, keep the reduced request instead of returning
+  // to the factory setpoint. Sensor faults, link loss and other phases release.
+  if (state.fadeHold && !state.released && input.sampleFresh && !input.linkOpen &&
+      input.phase === 'run' && !phaseAllowed) {
+    state.hotSince = null;
+    state.coldSince = null;
+    const minimumRequest = Math.min(floor, maxSetpoint);
+    if (state.requested < minimumRequest) {
+      state.requested = minimumRequest;
+      state.changedAt = input.time;
+      return { floor, reason: 'water-floor-raise' };
+    }
+    return { floor, reason: 'fade-end-hold' };
+  }
   if (!input.sampleFresh || input.linkOpen || !phaseAllowed) {
+    state.fadeHold = false;
     state.released ||= input.linkOpen || (!input.sampleFresh && state.hasLimited);
     state.phaseSince = null;
     state.hotSince = null;
@@ -377,7 +405,7 @@ function chooseSetpoint(state, input, settings) {
   if (!input.fading && input.time - state.phaseSince < MODEL_QUALIFY_SECONDS)
     return { floor, reason: 'qualifying' };
   if (input.burnTrend === 'flue-falling') state.coolingEligible = true;
-  const settleWait = state.hasLimited ? Math.max(0, Math.max(70, settings.dwell) - (input.time - state.changedAt)) : 0;
+  const settleWait = state.hasLimited ? Math.max(0, settings.dwell - (input.time - state.changedAt)) : 0;
   const canStep = settleWait === 0;
   if (coolingTrial) {
     state.hotSince = null;
@@ -386,13 +414,15 @@ function chooseSetpoint(state, input, settings) {
         canStep && state.requested - 1 >= floor) {
       state.requested -= 1;
       state.hasLimited = true;
+      if (!state.fadeHold) state.fadeTrough = input.filteredGas;
+      state.fadeHold = true;
       state.changedAt = input.time;
       return { floor, reason: 'cooling-lower' };
     }
     return { floor, reason: state.requested < maxSetpoint ? 'cooling-hold' : 'cooling-wait' };
   }
   state.hotSince = input.filteredGas > settings.target + 5 ? (state.hotSince ?? input.time) : null;
-  state.coldSince = !input.fading && input.filteredGas < settings.target - 5 ? (state.coldSince ?? input.time) : null;
+  state.coldSince = (ownThrottle || !input.fading) && input.filteredGas < settings.target - 5 ? (state.coldSince ?? input.time) : null;
   if (state.hotSince !== null && state.requested - 1 < floor) return { floor, reason: 'hot-water-limit' };
   if (canStep && state.hotSince !== null && input.time - state.hotSince >= settings.dwell) {
     state.requested -= 1;
@@ -453,7 +483,7 @@ function replayRearm(changes) {
     const offset = (at - start) / 1000;
     const trend = revised.burnTrend;
     if (rows.length && trend !== rows.at(-1).newTrend) {
-      if (trend === 'observing') events.push({ time: offset, label: '85 °C visszaadása' });
+      if (trend === 'observing') events.push({ time: offset, label: `Leégés vége, ${revised.requested} °C tartva` });
       if (trend === 'flue-falling') events.push({ time: offset, label: 'Újabb füsthőesés' });
       if (trend === 'suspected-fade') events.push({ time: offset, label: 'Újabb gyanú', color: '#f9e9cf' });
       if (trend === 'both-cooling') events.push({ time: offset, label: 'Követés újra', color: '#d9efe9' });
@@ -684,6 +714,8 @@ function updateStatus(current) {
   else if (current.reason === 'qualifying') label = 'Égési ablak figyelése a csökkentés előtt.';
   else if (current.reason === 'water-limit') label = 'Vízoldali korlát: további csökkentés tiltva.';
   else if (current.reason === 'water-floor-raise') label = 'A modell az új vízoldali alsó határig emelte az alapjelet.';
+  else if (current.reason === 'fade-end-hold') label = 'Leégés után a modell megtartja az alacsony alapjelet.';
+  else if (current.reason === 'reload-release') label = 'A füsthő 20 °C-kal a leégési mélypont fölé emelkedett: új tüzelés, teljes alapjel.';
   else if (current.reason === 'hot-water-limit')
     label = `A füsthő a célsáv fölött van. Az alapjel alsó határa most ${fmt.format(current.floor)} °C a vízoldali tartalék miatt.`;
   else if (current.reason === 'hot-wait')
@@ -705,8 +737,9 @@ function updateStatus(current) {
   if (current.burnTrend === 'flue-falling') label += ' Esik a füsthő. A víz még nem erősíti meg a leégésgyanút.';
   if (current.burnTrend === 'suspected-fade') label += ' Leégésgyanú. A vízhő is csökken.';
   if (current.burnTrend === 'both-cooling') label += ' A füstgáz és a víz is hűl.';
-  if (current.burnTrend === 'observing' && current.requested - current.water < settings.sigmaTaperDelta)
-    label += ' A Sigma visszaszabályozási sávban van; ezt a lehűlést nem tekinti leégésnek.';
+  if (current.burnTrend !== 'both-cooling' && current.requested < (settings.maxSetpoint ?? MAX_SETPOINT) &&
+      current.requested - current.water < settings.sigmaTaperDelta)
+    label += ' A saját csökkentés a Sigma visszaszabályozási sávjába vitte; a modell visszaemeli az alapjelet.';
   if (current.early) label += ' Parázstartás a maximum alatt.';
   else if (current.sustaining) label += ' A maximumnál indult gyári parázstartás.';
   if (status.textContent !== label) status.textContent = label;
@@ -721,7 +754,8 @@ const reasons = {
   'outside-observation-window': 'Az üzemi ablakon kívül', 'observing-phase': 'Égés megfigyelése',
   hold: 'Alapjel tartása', lower: 'Alapjel csökkentése', raise: 'Alapjel emelése',
   'water-limit': 'Vízoldali korlát', 'water-floor-raise': 'Emelés a vízoldali határig',
-  'cooling-hold': 'Tartás hűlés közben', 'cooling-lower': 'Csökkentés hűlés közben'
+  'cooling-hold': 'Tartás hűlés közben', 'cooling-lower': 'Csökkentés hűlés közben',
+  'fade-end-hold': 'Alacsony alapjel tartása leégés után', 'reload-release': 'Új tüzelés: teljes alapjel'
 };
 const loggedNumber = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 2 });
 

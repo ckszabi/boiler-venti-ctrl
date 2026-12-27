@@ -53,7 +53,7 @@ void replay_csv(const char *path, Controller &controller, const Parameters &conf
 // Linear interpolation tests the visible shape only. It cannot restore raw samples.
 void replay_chart() {
   Controller c;
-  const Parameters cfg{85,70,8,4,195,50000,120000,70000};
+  const Parameters cfg{85,70,8,4,195,50000,120000};
   bool first = false, reload_clear = false, last = false;
   replay_csv("meresek/ket-esti-eges-1000050966.csv", c, cfg, [&](int s, Decision) {
     if (s == 125*60) first = c.fading();
@@ -67,7 +67,7 @@ void replay_chart() {
 // The reported fan command is deliberately excluded from the detector inputs.
 void replay_december_3() {
   Controller c;
-  const Parameters cfg{85,70,8,4,195,50000,120000,70000};
+  const Parameters cfg{85,70,8,4,195,50000,120000};
   auto previous = BurnTrend::Observing;
   replay_csv("meresek/december-03-1000050967.csv", c, cfg, [&](int s, Decision decision) {
     if (previous != c.burn_trend()) {
@@ -91,7 +91,7 @@ void replay_december_3() {
 // The puffer's heat uptake is not measured by this trace.
 void replay_november_30() {
   Controller c;
-  const Parameters cfg{85,70,8,4,195,50000,120000,70000};
+  const Parameters cfg{85,70,8,4,195,50000,120000};
   bool suspended_before_rebound = false;
   auto previous = BurnTrend::Observing;
   replay_csv("meresek/november-30-puffer-1000050968.csv", c, cfg, [&](int s, Decision decision) {
@@ -113,7 +113,7 @@ void replay_two_observed_reloads() {
   constexpr int before_second_reload = 217;
   constexpr int after_second_reload = 226;
   constexpr int fan_off = 282;
-  const Parameters cfg{85,70,8,4,195,50000,120000,70000};
+  const Parameters cfg{85,70,8,4,195,50000,120000};
   Controller c;
   int final_fade = -1, final_both_cooling = -1;
   bool marked_before = false, cleared_after = false;
@@ -142,7 +142,7 @@ void replay_two_observed_reloads() {
 
 void replay_december_4_5() {
   Controller c;
-  const Parameters cfg{85,70,8,4,195,50000,120000,70000};
+  const Parameters cfg{85,70,8,4,195,50000,120000};
   auto previous = BurnTrend::Observing;
   bool first_cooling = false, rebound_clear = false, second_cooling = false;
   bool first_reduction = false, second_reduction = false;
@@ -168,7 +168,7 @@ void replay_december_4_5() {
 
 void check_near_setpoint_hysteresis() {
   Controller c;
-  const Parameters cfg{85,70,8,4,195,50000,120000,70000};
+  const Parameters cfg{85,70,8,4,195,50000,120000};
   c.update_flue(180, 0);
   c.update_water(81, 0);
   c.evaluate(0, cfg);
@@ -182,7 +182,7 @@ void check_near_setpoint_hysteresis() {
 }
 
 void check_sigma_taper_cooling_is_not_fade_and_recovers() {
-  const Parameters config{85,70,8,4,195,50000,120000,70000};
+  const Parameters config{85,70,8,4,195,50000,120000};
   Controller controller;
   bool saw_raise = false;
   Decision final{};
@@ -196,11 +196,12 @@ void check_sigma_taper_cooling_is_not_fade_and_recovers() {
     saw_raise |= decision.reason == Reason::Raise;
     final = decision;
   }
-  assert(saw_raise && final.requested == config.base);
+  // Raising stops once Sigma is asked for full output again.
+  assert(saw_raise && final.requested - 74.0f >= config.sigma_full_fan_delta);
 }
 
 void check_real_fade_at_full_sigma_demand() {
-  Parameters config{85,70,20,1.5f,195,2000000,120000,70000,65,8};
+  Parameters config{85,70,20,1.5f,195,2000000,120000,65,8};
   Controller controller;
   bool saw_confirmed_fade = false;
   for (int seconds = 0; seconds <= 1400; ++seconds) {
@@ -220,7 +221,7 @@ void check_real_fade_at_full_sigma_demand() {
 }
 
 void check_flue_target_change_restarts_dwell() {
-  Parameters config{85,70,8,4,195,50000,120000,70000};
+  Parameters config{85,70,8,4,195,50000,120000};
   Controller controller;
   for (uint32_t seconds = 0; seconds <= 210; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -236,7 +237,7 @@ void check_trend_threshold_tracks_flue_target() {
   int observed[4] = {-1, -1, -1, -1};
   const float targets[] = {170, 185, 195, 205};
   for (int i = 0; i < 4; ++i) {
-    const Parameters config{85,70,8,4,targets[i],50000,120000,70000};
+    const Parameters config{85,70,8,4,targets[i],50000,120000};
     Controller controller;
     for (int seconds = 0; seconds <= 1800; ++seconds) {
       const uint32_t now = static_cast<uint32_t>(seconds) * 1000;
@@ -254,7 +255,7 @@ void check_trend_threshold_tracks_flue_target() {
 }
 
 void check_selected_esp_defaults() {
-  const Parameters config{85,70,15,1.5f,195,40000,120000,70000};
+  const Parameters config{85,70,15,1.5f,195,40000,120000};
   Controller c;
   for (uint32_t seconds = 0; seconds <= 230; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -264,13 +265,13 @@ void check_selected_esp_defaults() {
     assert(d.floor == 78);
     if (seconds == 159) assert(d.requested == 85);
     if (seconds == 160) assert(d.requested == 84 && d.reason == Reason::Lower);
-    if (seconds == 229) assert(d.requested == 84);
-    if (seconds == 230) assert(d.requested == 83 && d.reason == Reason::Lower);
+    if (seconds == 199) assert(d.requested == 84);
+    if (seconds == 200) assert(d.requested == 83 && d.reason == Reason::Lower);
   }
 }
 
 void check_max_setpoint_change_caps_live_request() {
-  Parameters config{85,70,15,1.5f,195,40000,120000,70000,65,8};
+  Parameters config{85,70,15,1.5f,195,40000,120000,65,8};
   Controller controller;
   for (uint32_t seconds = 0; seconds <= 220; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -286,7 +287,7 @@ void check_max_setpoint_change_caps_live_request() {
 }
 
 void check_fractional_water_allowance_change() {
-  Parameters config{85,70,8,1,195,50000,120000,70000};
+  Parameters config{85,70,8,1,195,50000,120000};
   Controller controller;
   for (uint32_t seconds = 0; seconds <= 601; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -304,7 +305,7 @@ void check_fractional_water_allowance_change() {
 }
 
 void check_one_degree_above_water() {
-  const Parameters config{85,70,15,1,195,50000,120000,70000};
+  const Parameters config{85,70,15,1,195,50000,120000};
   Controller c;
   for (uint32_t seconds = 0; seconds <= 1300; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -332,7 +333,7 @@ void check_observed_voltage_points() {
 }
 
 void check_observation_continues_after_water_floor_raise() {
-  Parameters config{85,70,8,1,195,50000,120000,70000};
+  Parameters config{85,70,8,1,195,50000,120000};
   Controller c;
   for (uint32_t seconds = 0; seconds <= 1000; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -346,9 +347,10 @@ void check_observation_continues_after_water_floor_raise() {
 }
 
 void check_cooling_continues_below_70() {
-  const Parameters config{85,70,20,1.5f,195,40000,120000,70000,65};
+  const Parameters config{85,70,20,1.5f,195,40000,120000,65};
   Controller c;
   bool held_below_70 = false, returned_after_rebound = false;
+  bool stepped_at_dwell = false;
   uint32_t last_lower = 0;
   for (uint32_t seconds = 0; seconds <= 4000; ++seconds) {
     const uint32_t now = seconds * 1000;
@@ -360,18 +362,22 @@ void check_cooling_continues_below_70() {
     const auto d = c.evaluate(now, config);
     if (d.reason == Reason::CoolingLower) {
       assert(c.burn_trend() == BurnTrend::Cooling);
-      assert(now - last_lower >= std::max(config.dwell_ms, config.settle_ms));
+      if (last_lower) {
+        assert(now - last_lower >= config.dwell_ms);
+        stepped_at_dwell |= now - last_lower == config.dwell_ms;
+      }
       last_lower = now;
     }
     if (water < 69.8f && seconds < 3500 && d.requested < 85) held_below_70 = true;
+    // A 50 °C flue jump after the fade is a new load and returns the full setpoint.
     if (seconds > 3500 && d.requested == 85) returned_after_rebound = true;
     if (std::isfinite(d.floor) && d.floor < 85) assert(d.requested >= d.floor);
   }
-  assert(last_lower && held_below_70 && returned_after_rebound);
+  assert(stepped_at_dwell && held_below_70 && returned_after_rebound);
 }
 
 void check_cooling_restarts_after_low_rebound() {
-  const Parameters config{85,70,20,1.5f,195,40000,120000,70000,65};
+  const Parameters config{85,70,20,1.5f,195,40000,120000,65};
   for (const bool confirmed : {false, true}) {
     Controller c;
     for (uint32_t s = 0; s <= 1440; ++s) {
@@ -385,11 +391,12 @@ void check_cooling_restarts_after_low_rebound() {
       const auto d = c.evaluate(now, config);
       if (s == 770) {
         assert(c.burn_trend() == (confirmed ? BurnTrend::Cooling : BurnTrend::Suspected));
-        assert(d.requested == (confirmed ? 84 : 85));
+        assert(d.requested == (confirmed ? 83 : 85));
       }
       if (s == 840) {
-        assert(c.burn_trend() == BurnTrend::Observing && d.requested == 85);
-        assert(d.reason == Reason::Phase);
+        // A small rebound ends the fade; a confirmed fade keeps its low request.
+        assert(c.burn_trend() == BurnTrend::Observing && d.requested == (confirmed ? 83 : 85));
+        assert(d.reason == (confirmed ? Reason::FadeHold : Reason::Phase));
       }
       if (s < 840) continue;
       assert(c.flue() < 150);
@@ -399,14 +406,14 @@ void check_cooling_restarts_after_low_rebound() {
       }
       if (s == 1140) assert(c.burn_trend() == BurnTrend::FlueFalling);
       if (s == 1200) assert(c.burn_trend() == BurnTrend::Suspected && d.reason == Reason::CoolingHold);
-      if (c.burn_trend() != BurnTrend::Cooling) assert(d.requested == 85);
-      if (s == 1440) assert(c.burn_trend() == BurnTrend::Cooling && d.requested == 84);
+      if (c.burn_trend() != BurnTrend::Cooling) assert(d.requested == 83);
+      if (s == 1440) assert(c.burn_trend() == BurnTrend::Cooling && d.requested == 81);
     }
   }
 }
 
 void check_cooling_survives_small_temperature_gap() {
-  const Parameters config{85,70,8,4,195,50000,120000,70000};
+  const Parameters config{85,70,8,4,195,50000,120000};
   Controller c;
   bool kept_after_convergence = false;
   for (uint32_t seconds = 0; seconds <= 4200; ++seconds) {
@@ -423,7 +430,7 @@ void check_cooling_survives_small_temperature_gap() {
 }
 
 void check_twenty_degree_reduction() {
-  const Parameters config{85,70,20,1.5f,195,40000,120000,70000,65};
+  const Parameters config{85,70,20,1.5f,195,40000,120000,65};
   Controller c;
   bool reached_65 = false;
   for (uint32_t seconds = 0; seconds <= 4000; ++seconds) {
@@ -441,7 +448,7 @@ void check_twenty_degree_reduction() {
 }
 
 void check_sensor_fault_during_cooling() {
-  const Parameters config{85,70,8,4,195,50000,120000,70000};
+  const Parameters config{85,70,8,4,195,50000,120000};
   for (const bool water_fault : {false, true}) {
     for (const bool missing_sample : {false, true}) {
       Controller c;
@@ -480,7 +487,7 @@ void check_sensor_fault_during_cooling() {
 }
 
 void check_missing_first_samples() {
-  const Parameters config{85,70,20,1.5f,195,40000,120000,70000,65};
+  const Parameters config{85,70,20,1.5f,195,40000,120000,65};
   Controller c;
   assert(c.evaluate(1000, config).reason == Reason::Waiting);
   assert(c.evaluate(21001, config).reason == Reason::Sensor);
@@ -490,7 +497,41 @@ void check_missing_first_samples() {
   assert(c.water_health(31001) == SampleHealth::Missing);
 }
 
+void check_reload_releases_fade_hold() {
+  const Parameters config{85,70,20,1.5f,195,40000,120000,65};
+  for (const float rise : {7.0f, 60.0f}) {
+    Controller c;
+    bool held = false, released = false;
+    float trough = 1000;
+    for (uint32_t s = 0; s <= 5000; ++s) {
+      const auto now = s * 1000;
+      float water, flue;
+      if (s < 600) { water = 78; flue = 210; }
+      else if (s < 3000) {
+        water = std::max(70.0f, 78 - (s - 600) * 0.004f);
+        flue = std::max(95.0f, 210 - (s - 600) * 0.06f);
+      } else {
+        water = 70;
+        flue = std::min(95.0f + rise, 95.0f + (s - 3000) * 0.25f);
+      }
+      if (s % 10 == 0) c.update_flue(flue, now);
+      if (s % 20 == 0) c.update_water(water, now);
+      const auto d = c.evaluate(now, config);
+      if (s == 2990) held = d.requested < 85;
+      if (s >= 2400) trough = std::min(trough, c.flue());
+      if (d.reason == Reason::ReloadRelease) {
+        released = true;
+        assert(d.requested == 85);
+        assert(c.flue() >= trough + 20 && c.flue() < trough + 25);
+      }
+    }
+    assert(held);
+    assert(released == (rise > 20));
+  }
+}
+
 int main() {
+  check_reload_releases_fade_hold();
   replay_december_4_5();
   check_near_setpoint_hysteresis();
   check_sigma_taper_cooling_is_not_fade_and_recovers();
@@ -513,7 +554,7 @@ int main() {
   replay_november_30();
   replay_december_3();
   replay_chart();
-  const Parameters config{85, 70, 8, 4, 195, 50000, 120000, 70000};
+  const Parameters config{85, 70, 8, 4, 195, 50000, 120000};
   Controller controller;
   uint32_t previous_step = 0;
   bool marked_before_reload = false;
@@ -533,7 +574,7 @@ int main() {
     if (sec < 600) assert(!controller.fading());
     assert(!controller.fading());
     if (d.reason == Reason::Lower || d.reason == Reason::Raise) {
-      if (steps++) assert(now - previous_step >= config.settle_ms);
+      if (steps++) assert(now - previous_step >= config.dwell_ms);
       previous_step = now;
     }
     assert(d.requested >= 76);
