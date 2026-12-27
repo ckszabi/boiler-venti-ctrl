@@ -1,0 +1,277 @@
+esphome:
+  name: esphome-web-6bc0d1
+  friendly_name: Tech extension
+  min_version: 2025.11.0
+  name_add_mac_suffix: false
+  on_boot:
+    priority: 800 
+    then:
+      - component.update: egt_temperature
+      - component.update: water_temperature
+
+esp8266:
+  board: d1_mini
+
+# Enable logging, OTA, and Home Assistant API
+logger:
+  level: DEBUG
+
+ota:
+- platform: esphome
+
+api:
+  reboot_timeout: 15min
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+captive_portal:
+
+globals:
+  - id: cycle_active
+    type: bool
+    restore_value: yes
+    initial_value: 'false'  
+
+# ===== SPI Bus for MAX31855 =====
+spi:
+  clk_pin: D5
+  #mosi_pin: D7   # Not used
+  miso_pin: D6
+
+# ===== MAX31855 Thermocouple Sensor =====
+sensor:
+  - platform: max31855
+    name: "Exhaust Gas Temperature"
+    id: egt_temperature
+    cs_pin: D8
+    update_interval: 10s
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    filters:
+    - clamp:
+        min_value: 10
+        max_value: 300
+        ignore_out_of_range: true
+  
+
+# ===== DS18B20 Temperature Sensor =====
+  - platform: dallas_temp
+    #address: 0x20   # Optional: specify address, otherwise autodetect
+    name: "Water Temperature"
+    id: water_temperature
+    update_interval: 20s
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    filters:
+    - clamp:
+        min_value: 1
+        max_value: 120
+        ignore_out_of_range: true
+
+binary_sensor:
+  # DHW: the cycle of warming up, enable when hot, then keep enabled until cooled below minimum
+  - platform: template
+    name: "DHW Cycle"
+    id: cycle_state
+    icon: "mdi:sync"
+    lambda: |-
+      return id(cycle_active);
+
+  # General Thermocouple Fault Sensor (Any error)
+  - platform: template
+    name: "Thermocouple Fault"
+    id: thermo_fault
+    entity_category: diagnostic
+    device_class: problem
+    filters:
+      - delayed_on_off: 2min
+    lambda: |-
+      return !id(egt_temperature).has_state() || 
+             id(egt_temperature).status_has_warning() || 
+             std::isnan(id(egt_temperature).state);
+
+  # Water sensor fault
+  - platform: template
+    name: "Water Sensor Fault"
+    id: water_sensor_fault
+    entity_category: diagnostic
+    device_class: problem
+    filters:
+      - delayed_on: 10min
+    lambda: |-
+      return !id(water_temperature).has_state() || std::isnan(id(water_temperature).state);
+    on_press:
+      then:
+        - switch.turn_on: relay_dhw 
+        - text_sensor.template.publish:
+            id: dhw_logic_state
+            state: "enabled"
+
+  - platform: template
+    name: "DHW Relay Status"
+    id: dhw_relay
+    lambda: |-
+      return !id(relay_dhw).state;
+    device_class: power 
+
+  - platform: template
+    name: "Puffer Relay Status"
+    id: puffer_relay
+    lambda: |-
+      return !id(relay_puffer).state;
+    device_class: power            
+
+text_sensor:
+  - platform: template
+    name: "DHW Logic State"
+    id: dhw_logic_state
+    icon: "mdi:state-machine"
+
+one_wire:
+  - platform: gpio
+    pin: D7
+
+# ===== HA Configurable Numbers =====
+number:
+  - platform: template
+    name: "Cooling Setpoint"
+    id: cooling_setpoint
+    min_value: 0
+    max_value: 100
+    step: 0.5
+    unit_of_measurement: "°C"
+    optimistic: true
+    initial_value: 75
+    disabled_by_default: True
+
+  - platform: template
+    name: "Cooling Hysteresis"
+    id: cooling_hysteresis
+    min_value: 0.5
+    max_value: 10
+    step: 0.1
+    unit_of_measurement: "°C"
+    optimistic: true
+    initial_value: 2
+    disabled_by_default: True
+
+  - platform: template
+    name: "DHW Turn Off Temp"
+    id: dhw_low_temp
+    min_value: 10
+    max_value: 100
+    step: 1
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: yes
+    initial_value: 55
+
+  - platform: template
+    name: "DHW Turn On Temp"
+    id: dhw_high_temp
+    min_value: 10
+    max_value: 100
+    step: 1
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: yes
+    initial_value: 75  
+
+# ===== Relay Output =====
+switch:
+  - platform: gpio
+    pin:
+      number: D4
+    name: "DHW Pump Enabled"
+    id: relay_dhw
+    internal: true
+    restore_mode: ALWAYS_ON
+ 
+  - platform: gpio
+    pin:
+      number: D3
+    name: "Puffer Pump Power"
+    id: relay_puffer
+    internal: true  
+    restore_mode: ALWAYS_ON
+
+
+interval:
+  - interval: 5s
+    then:
+      - lambda: |-
+          // 1. Check for Critical Failure First
+          if (id(water_sensor_fault).state) {
+            id(relay_dhw).turn_on();
+            return;
+          }
+
+          float temp = id(water_temperature).state;
+          float low_limit = id(dhw_low_temp).state;
+          float high_limit = id(dhw_high_temp).state;
+
+          if (std::isnan(temp)) return;
+
+          // 2. Logic Phases
+          if (temp <= low_limit) {
+            // PHASE: TOO LOW
+            id(cycle_active) = true;
+            id(relay_dhw).turn_on(); 
+            id(dhw_logic_state).publish_state("cold");
+          } 
+          
+          else if (id(cycle_active) && temp > low_limit && temp < high_limit) {
+            // PHASE: WARMING UP (Interruption active)
+            id(relay_dhw).turn_off();
+            id(dhw_logic_state).publish_state("warming");
+          } 
+          
+          else if (temp >= high_limit) {
+            // PHASE: ENABLED (High reached, reset)
+            id(cycle_active)= false;
+            id(relay_dhw).turn_on();
+            id(dhw_logic_state).publish_state("enabled");
+          }
+          
+          else if (!id(cycle_active)) {
+            // PHASE: COOLING DOWN (Waiting for Low)
+            id(relay_dhw).turn_on();
+            id(dhw_logic_state).publish_state("enabled");
+          }
+
+# ===== Template (Lambda) Automation for Crossed-Band Cooling Hysteresis =====
+# interval:
+  # - interval: 10s
+    # then:
+      # - lambda: |-
+          # static int last_band = 0; // 0=middle, 1=above, -1=below
+          # float temp = id(ambient_temperature).state;
+          # float setpoint = id(cooling_setpoint).state;
+          # float hist = id(cooling_hysteresis).state;
+          # int current_band = 0;
+
+          # if (temp >= setpoint)
+            # current_band = 1;   // above band
+          # else if (temp <= setpoint - hist)
+            # current_band = -1;  // below band
+          # else
+            # current_band = 0;   // within hysteresis
+
+          # // Only evaluate relay if temp crossed a band
+          # if (current_band != last_band) {
+            # if (current_band == 1) {
+              # id(cooling_relay).turn_on();
+            # } else if (current_band == -1) {
+              # id(cooling_relay).turn_off();
+            # }
+            # // Middle band → do not change relay, preserve manual state
+            # last_band = current_band;
+          # }
+           
+
