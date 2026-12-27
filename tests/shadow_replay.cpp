@@ -75,8 +75,11 @@ void replay_december_3() {
         s/3600, s/60%60, burn_trend_name(c.burn_trend()), decision.requested, reason_name(decision.reason));
       previous = c.burn_trend();
     }
-    if (s < 435*60 || s == 735*60 || s == 840*60 || (s >= 1040*60 && s < 1300*60))
+    if (s < 435*60 || s == 735*60 || s == 840*60 || s == 1309*60)
       assert(!c.fading());
+    // The small temperature gap does not clear confirmed cooling before the rebound.
+    if (s >= 1040*60 && s < 1300*60)
+      assert(c.burn_trend() == BurnTrend::Cooling && decision.requested == decision.floor);
     if (s == 680*60 || s == 930*60) assert(c.fading());
     if ((s >= 483*60 && s < 500*60) || (s >= 809*60 && s < 826*60) ||
         (s >= 1410*60 && s < 1413*60)) assert(!c.fading());
@@ -113,17 +116,23 @@ void replay_two_observed_reloads() {
   const Parameters cfg{85,70,8,4,195,50000,120000,70000};
   Controller c;
   int final_fade = -1, final_both_cooling = -1;
-  bool marked_before = false, cleared_after = false, fade_limit_retained = true;
+  bool marked_before = false, cleared_after = false;
+  float previous_request = cfg.base;
   replay_csv("meresek/ket-rakodas-1000050969.csv", c, cfg, [&](int s, Decision decision) {
     if (s == before_second_reload*60) marked_before = c.fading();
     if (s == after_second_reload*60) cleared_after = !c.fading();
-    if (c.fading() && decision.floor < cfg.base && decision.requested >= cfg.base)
-      fade_limit_retained = false;
+    if (c.burn_trend() == BurnTrend::Suspected) {
+      assert(decision.reason == Reason::CoolingHold);
+      assert(decision.requested == previous_request);
+    }
+    if (c.burn_trend() == BurnTrend::Cooling && decision.floor < cfg.base)
+      assert(decision.requested < cfg.base);
+    previous_request = decision.requested;
     if (s > after_second_reload*60 && c.fading() && final_fade == -1) final_fade = s;
     if (s > after_second_reload*60 && c.burn_trend() == BurnTrend::Cooling && final_both_cooling == -1)
       final_both_cooling = s;
   });
-  assert(marked_before && cleared_after && fade_limit_retained && final_fade > 0 && final_fade < fan_off*60);
+  assert(marked_before && cleared_after && final_fade > 0 && final_fade < fan_off*60);
   assert(final_both_cooling > final_fade && final_both_cooling < fan_off*60);
   std::printf("Two observed reloads: second reload clears the flag; final flag %d min before fan-off.\n",
     (fan_off*60-final_fade)/60);
@@ -146,8 +155,13 @@ void replay_december_4_5() {
     if (s == 180*60) first_cooling = c.fading();
     if (s == 245*60) rebound_clear = !c.fading();
     if (s == 420*60) second_cooling = c.fading();
-    if (s < 230*60 && decision.reason == Reason::CoolingLower) first_reduction = true;
-    if (s > 235*60 && decision.reason == Reason::CoolingLower) second_reduction = true;
+    if (c.burn_trend() == BurnTrend::Suspected)
+      assert(decision.reason == Reason::CoolingHold && decision.requested == cfg.base);
+    if (decision.reason == Reason::CoolingLower) {
+      assert(c.burn_trend() == BurnTrend::Cooling);
+      if (s < 230*60) first_reduction = true;
+      if (s > 235*60) second_reduction = true;
+    }
   });
   assert(first_cooling && rebound_clear && second_cooling && first_reduction && second_reduction);
 }
@@ -167,28 +181,42 @@ void check_near_setpoint_hysteresis() {
   assert(c.burn_trend() == BurnTrend::Observing);
 }
 
-void check_flue_only_does_not_inhibit_normal_raise() {
+void check_sigma_taper_cooling_is_not_fade_and_recovers() {
   const Parameters config{85,70,8,4,195,50000,120000,70000};
-  for (const bool water_cools : {false, true}) {
-    Controller controller;
-    bool saw_flue_falling = false;
-    bool saw_suspicion = false;
-    bool raised_after_fall = false;
-    for (int seconds = 0; seconds <= 1800; ++seconds) {
-      const auto now = static_cast<uint32_t>(seconds) * 1000;
-      const float flue = std::clamp(210.0f - (seconds - 600) * 0.04f, 182.0f, 210.0f);
-      if (seconds % 10 == 0) controller.update_flue(flue, now);
-      if (seconds % 20 == 0)
-        controller.update_water(water_cools && saw_flue_falling ? 72.8f : 74.0f, now);
-      const auto decision = controller.evaluate(now, config);
-      saw_flue_falling |= controller.burn_trend() == BurnTrend::FlueFalling;
-      saw_suspicion |= controller.fading();
-      raised_after_fall |= saw_flue_falling && decision.reason == Reason::Raise;
-    }
-    assert(saw_flue_falling);
-    assert(saw_suspicion == water_cools);
-    assert(raised_after_fall != water_cools);
+  Controller controller;
+  bool saw_raise = false;
+  Decision final{};
+  for (int seconds = 0; seconds <= 1800; ++seconds) {
+    const auto now = static_cast<uint32_t>(seconds) * 1000;
+    const float flue = std::clamp(210.0f - (seconds - 600) * 0.04f, 182.0f, 210.0f);
+    if (seconds % 10 == 0) controller.update_flue(flue, now);
+    if (seconds % 20 == 0) controller.update_water(74.0f, now);
+    const auto decision = controller.evaluate(now, config);
+    assert(!controller.fading());
+    saw_raise |= decision.reason == Reason::Raise;
+    final = decision;
   }
+  assert(saw_raise && final.requested == config.base);
+}
+
+void check_real_fade_at_full_sigma_demand() {
+  Parameters config{85,70,20,1.5f,195,2000000,120000,70000,65,8};
+  Controller controller;
+  bool saw_confirmed_fade = false;
+  for (int seconds = 0; seconds <= 1400; ++seconds) {
+    const auto now = static_cast<uint32_t>(seconds) * 1000;
+    const float flue = seconds < 300 ? 200.0f : std::max(80.0f, 200.0f - (seconds - 300) * 0.1f);
+    const float water = seconds < 300 ? 74.0f : std::max(65.0f, 74.0f - (seconds - 300) * 0.006f);
+    if (seconds % 10 == 0) controller.update_flue(flue, now);
+    if (seconds % 20 == 0) controller.update_water(water, now);
+    const auto decision = controller.evaluate(now, config);
+    if (controller.burn_trend() == BurnTrend::Cooling) {
+      saw_confirmed_fade = true;
+      assert(decision.reason == Reason::CoolingLower || decision.reason == Reason::CoolingHold);
+      assert(decision.requested - controller.water() >= config.sigma_full_fan_delta - 1);
+    }
+  }
+  assert(saw_confirmed_fade);
 }
 
 void check_flue_target_change_restarts_dwell() {
@@ -238,6 +266,22 @@ void check_selected_esp_defaults() {
     if (seconds == 160) assert(d.requested == 84 && d.reason == Reason::Lower);
     if (seconds == 229) assert(d.requested == 84);
     if (seconds == 230) assert(d.requested == 83 && d.reason == Reason::Lower);
+  }
+}
+
+void check_max_setpoint_change_caps_live_request() {
+  Parameters config{85,70,15,1.5f,195,40000,120000,70000,65,8};
+  Controller controller;
+  for (uint32_t seconds = 0; seconds <= 220; ++seconds) {
+    const uint32_t now = seconds * 1000;
+    if (seconds % 20 == 0) controller.update_water(76, now);
+    if (seconds % 10 == 0) controller.update_flue(220, now);
+    if (seconds == 180) config.base = 82;
+    if (seconds == 200) config.base = 86;
+    const auto decision = controller.evaluate(now, config);
+    if (seconds < 180) assert(decision.requested <= 85);
+    if (seconds == 180) assert(decision.requested == 82);
+    if (seconds >= 200) assert(decision.requested <= 86);
   }
 }
 
@@ -302,9 +346,10 @@ void check_observation_continues_after_water_floor_raise() {
 }
 
 void check_cooling_continues_below_70() {
-  const Parameters config{85,70,8,4,195,50000,120000,70000};
+  const Parameters config{85,70,20,1.5f,195,40000,120000,70000,65};
   Controller c;
-  bool held_below_70 = false, lowered = false, returned_after_rebound = false;
+  bool held_below_70 = false, returned_after_rebound = false;
+  uint32_t last_lower = 0;
   for (uint32_t seconds = 0; seconds <= 4000; ++seconds) {
     const uint32_t now = seconds * 1000;
     const float water = seconds < 600 ? 74 : std::max(64.0f, 74 - (seconds - 600) * 0.004f);
@@ -313,12 +358,51 @@ void check_cooling_continues_below_70() {
     if (seconds % 20 == 0) c.update_water(water, now);
     if (seconds % 10 == 0) c.update_flue(flue, now);
     const auto d = c.evaluate(now, config);
-    if (d.reason == Reason::CoolingLower) lowered = true;
+    if (d.reason == Reason::CoolingLower) {
+      assert(c.burn_trend() == BurnTrend::Cooling);
+      assert(now - last_lower >= std::max(config.dwell_ms, config.settle_ms));
+      last_lower = now;
+    }
     if (water < 69.8f && seconds < 3500 && d.requested < 85) held_below_70 = true;
     if (seconds > 3500 && d.requested == 85) returned_after_rebound = true;
     if (std::isfinite(d.floor) && d.floor < 85) assert(d.requested >= d.floor);
   }
-  assert(lowered && held_below_70 && returned_after_rebound);
+  assert(last_lower && held_below_70 && returned_after_rebound);
+}
+
+void check_cooling_restarts_after_low_rebound() {
+  const Parameters config{85,70,20,1.5f,195,40000,120000,70000,65};
+  for (const bool confirmed : {false, true}) {
+    Controller c;
+    for (uint32_t s = 0; s <= 1440; ++s) {
+      const auto now = s * 1000;
+      const float flue = s < 180 ? 195 : s < 780 ? std::max(120.0f, 195 - (s - 180) * 0.15f) :
+          s < 900 ? 128 : 128 - (s - 900) * 0.04f;
+      const float water = s < 400 ? 78 : s < 720 ? 77 : s < 1200 ? (confirmed ? 76 : 77) :
+          s < 1320 ? 75 : 74;
+      if (s % 10 == 0) c.update_flue(flue, now);
+      if (s % 20 == 0) c.update_water(water, now);
+      const auto d = c.evaluate(now, config);
+      if (s == 770) {
+        assert(c.burn_trend() == (confirmed ? BurnTrend::Cooling : BurnTrend::Suspected));
+        assert(d.requested == (confirmed ? 84 : 85));
+      }
+      if (s == 840) {
+        assert(c.burn_trend() == BurnTrend::Observing && d.requested == 85);
+        assert(d.reason == Reason::Phase);
+      }
+      if (s < 840) continue;
+      assert(c.flue() < 150);
+      if (!confirmed) {
+        assert(c.burn_trend() == BurnTrend::Observing && d.requested == 85);
+        continue;
+      }
+      if (s == 1140) assert(c.burn_trend() == BurnTrend::FlueFalling);
+      if (s == 1200) assert(c.burn_trend() == BurnTrend::Suspected && d.reason == Reason::CoolingHold);
+      if (c.burn_trend() != BurnTrend::Cooling) assert(d.requested == 85);
+      if (s == 1440) assert(c.burn_trend() == BurnTrend::Cooling && d.requested == 84);
+    }
+  }
 }
 
 void check_cooling_survives_small_temperature_gap() {
@@ -409,15 +493,18 @@ void check_missing_first_samples() {
 int main() {
   replay_december_4_5();
   check_near_setpoint_hysteresis();
-  check_flue_only_does_not_inhibit_normal_raise();
+  check_sigma_taper_cooling_is_not_fade_and_recovers();
+  check_real_fade_at_full_sigma_demand();
   check_flue_target_change_restarts_dwell();
   check_trend_threshold_tracks_flue_target();
   check_selected_esp_defaults();
+  check_max_setpoint_change_caps_live_request();
   check_fractional_water_allowance_change();
   check_one_degree_above_water();
   check_observed_voltage_points();
   check_observation_continues_after_water_floor_raise();
   check_cooling_continues_below_70();
+  check_cooling_restarts_after_low_rebound();
   check_cooling_survives_small_temperature_gap();
   check_twenty_degree_reduction();
   check_sensor_fault_during_cooling();

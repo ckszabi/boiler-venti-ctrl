@@ -35,6 +35,7 @@ struct Parameters {
   uint32_t qualify_ms;
   uint32_t settle_ms;
   float minimum_setpoint{70};
+  float sigma_full_fan_delta{8};
 };
 
 struct Decision {
@@ -104,6 +105,16 @@ class Controller {
       started_ = true;
       started_at_ = now;
       requested_ = config.base;
+      previous_base_ = config.base;
+    } else if (previous_base_ != config.base) {
+      previous_base_ = config.base;
+      hot_timer_.running = false;
+      cold_timer_.running = false;
+      if (requested_ > config.base) {
+        requested_ = config.base;
+        last_change_ = now;
+        stepped_ = true;
+      }
     }
 
     if (previous_flue_target_ != config.flue_target) {
@@ -121,11 +132,19 @@ class Controller {
       return release(config, sample_problem(water_status) || sample_problem(flue_status)
                                  ? Reason::Sensor : Reason::Waiting, NAN);
     }
+    // A fade candidate must begin while Sigma is still being asked for full
+    // output. If our own lower setpoint enters Sigma's taper band before fade
+    // confirmation, clear the candidate and let cold-gas control recover.
+    // Once cooling was confirmed under full demand, keep that decision while
+    // following the fade down.
+    const bool full_fan_demand = requested_ - water_.value >= config.sigma_full_fan_delta;
     const float near_limit = config.base - config.water_allowance;
     const bool still_near = burn_trend_ == BurnTrend::NearSetpoint && water_.value > near_limit - 1;
     if (water_.value >= near_limit || still_near) {
       reset_trend();
       burn_trend_ = BurnTrend::NearSetpoint;
+    } else if (!full_fan_demand && burn_trend_ != BurnTrend::Cooling) {
+      reset_trend();
     } else {
       if (burn_trend_ == BurnTrend::NearSetpoint) burn_trend_ = BurnTrend::Observing;
       observe_trend(now, config.flue_target);
@@ -173,6 +192,9 @@ class Controller {
 
   BurnTrend burn_trend() const { return burn_trend_; }
   bool fading() const { return burn_trend_ == BurnTrend::Suspected || burn_trend_ == BurnTrend::Cooling; }
+  bool full_fan_demand(uint32_t now, float sigma_delta) const {
+    return started_ && water_.fresh(now, WATER_AGE_MS) && requested_ - water_.value >= sigma_delta;
+  }
 
  private:
   void reset_trend() {
@@ -196,7 +218,10 @@ class Controller {
     if (burn_trend_ != BurnTrend::Observing) {
       trough_ = std::min(trough_, filtered_flue_);
       if (filtered_flue_ >= trough_ + 4) {
+        // Only confirmed cooling can re-arm without a fresh hot burn.
+        const bool was_cooling = burn_trend_ == BurnTrend::Cooling;
         reset_trend();
+        armed_ = was_cooling;
         return;
       }
       const float water_drop = cooling_start_water_ - water_.value;
@@ -302,6 +327,7 @@ class Controller {
   float filtered_flue_{0};
   float requested_{0};
   float previous_flue_target_{NAN};
+  float previous_base_{NAN};
   uint32_t last_change_{0};
   bool started_{false};
   uint32_t started_at_{0};

@@ -6,17 +6,66 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../kazan-szimulator.html'), 'utf8');
 const context = vm.createContext({});
 vm.runInContext(html.match(/<script id="boiler-model">([\s\S]*?)<\/script>/)[1], context);
+const history = vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'meresek', 'december-23-24.js'), 'utf8') +
+  '\ndecemberHistory', context);
+const focus = context.replayHistory(history, false);
+const night = context.replayHistory(history, true);
+for (const view of [focus, night]) {
+  const [first, reset, second, cooling] = view.events;
+  assert.deepEqual(Array.from(view.events, e => context.logTime(view.start, e.time)),
+    ['01:23:05', '01:29:04', '01:45:05', '01:49:25']);
+  const early = view.rows.filter(row => row.time >= first.time && row.time < reset.time);
+  assert.equal(early.filter(row => row.reason === 'cooling-lower').length, 5);
+  assert(early.every(row => row.burnTrend === 'suspected-fade'));
+  assert.equal(view.rows.find(row => row.time === second.time).reason, 'cooling-lower');
+  assert.equal(view.rows.find(row => row.time === cooling.time).burnTrend, 'both-cooling');
+  const holds = context.historyHolds(view.rows);
+  assert.deepEqual(Array.from(holds, h => [h.start, h.end, h.target, h.steps.length]), [
+    [first.time, reset.time, 85, 5], [second.time, cooling.time, 85, 4]
+  ]);
+  assert.equal(view.rows.find(row => row.time === reset.time).applied, 80);
+  assert.equal(view.rows.find(row => row.time === cooling.time).applied, 81);
+}
+// The focus window begins between HA updates and ends during a fan data gap.
+assert.deepEqual([focus.rows[0].water, focus.rows[0].gas, focus.rows[0].fan], [80, 183.5, 30]);
+assert.equal(focus.rows.at(-1).fan, null);
+assert.equal(focus.rows.at(-1).time, 3000);
+assert.equal(context.logTime(night.start, 0), '21:06:12');
+assert.equal(context.logTime(night.start, night.duration), '06:32:55');
+assert.equal(night.rows.at(-1).gas, 61.25);
+assert.equal(history.filter(([, update]) => update.reason === 'cooling-lower').length, 29);
+
+const afternoon = vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'meresek', 'december-24-delutan.js'),
+  'utf8') + '\ndecemberAfternoon', context);
+const comparison = context.replayRearm(afternoon);
+const [release, falling, suspect, confirmed] = comparison.events.map(e => comparison.rows[e.time]);
+assert.equal(context.logTime(comparison.start, release.time), '16:56:17');
+assert.equal(comparison.rows[release.time - 1].newTrend, 'both-cooling');
+assert.equal(release.applied, 76); // The TECH readback changed after the decision.
+assert.equal(release.newTrend, 'observing');
+assert.equal(falling.newTrend, 'flue-falling');
+assert(falling.time - release.time >= 180);
+assert.equal(suspect.newTrend, 'suspected-fade');
+assert.equal(suspect.newRequest, 85);
+assert.equal(confirmed.newTrend, 'both-cooling');
+assert(confirmed.time - falling.time >= 300);
+assert.equal(confirmed.newRequest, 84);
+assert.equal(comparison.rows[confirmed.time + 69].newRequest, 84);
+assert.equal(comparison.rows[confirmed.time + 70].newRequest, 83);
+assert.equal(comparison.rows.at(-1).newRequest, 70);
+
 let runs = 0;
-const coolingModes = ['current', 'hold', 'follow'];
+const coolingModes = [{ coolingMode: 'current' }, { coolingMode: 'hold' },
+  { coolingMode: 'follow' }, { coolingMode: 'follow', confirmCooling: true }];
 for (const scenario of vm.runInContext('Object.keys(SCENARIOS)', context)) {
   for (const target of [185, 195, 205])
     for (const margin of [1, 1.3, 3, 4, 6])
       for (const dwell of [20, 50, 120])
         for (const [ignitionFan, runningFan] of [[70, 70], [100, 70], [100, 100]])
           for (const sigmaDelay of [5, 10])
-          for (const coolingMode of coolingModes) {
+          for (const { coolingMode, confirmCooling } of coolingModes) {
             const rows = context.simulate(scenario, { enabled: true, target, margin, dwell,
-              ignitionFan, runningFan, sigmaDelay, coolingMode });
+              ignitionFan, runningFan, sigmaDelay, coolingMode, confirmCooling });
             let lastStep = -Infinity;
             for (const r of rows) {
               assert(!r.early || scenario === 'open');
@@ -33,14 +82,18 @@ for (const scenario of vm.runInContext('Object.keys(SCENARIOS)', context)) {
                 assert.equal(r.requested, Math.min(85, r.floor));
                 lastStep = r.time;
               }
-              if (r.reason === 'cooling-lower') assert(coolingMode === 'follow' && r.fading);
+              if (r.reason === 'cooling-lower') {
+                assert(coolingMode === 'follow' && r.fading);
+                if (confirmCooling) assert.equal(r.burnTrend, 'both-cooling');
+              }
               if (r.reason === 'cooling-hold') assert(coolingMode !== 'current' && r.requested < 85);
-              if (scenario === 'fade' && coolingMode === 'follow' && r.fading && r.floor < 85)
+              if (scenario === 'fade' && coolingMode === 'follow' && !confirmCooling && r.fading && r.floor < 85)
                 assert(r.requested < 85);
             }
             const marked = rows.some(r => r.fading);
-            if (['fade', 'refuel', 'burnout'].includes(scenario)) assert(marked);
-            if (['steady', 'noise', 'ignition', 'reload', 'sensor', 'recovered'].includes(scenario)) assert(!marked);
+            if (scenario === 'fade') assert(marked);
+            if (['controller-cooling', 'burnout', 'steady', 'noise', 'ignition', 'reload', 'sensor', 'recovered'].includes(scenario))
+              assert(!marked, `${scenario}, target=${target}, margin=${margin}, dwell=${dwell}, mode=${coolingMode}`);
             if (scenario === 'rising') {
               assert(!rows.some(r => r.burnTrend === 'both-cooling'));
               if (margin >= 3) assert(!marked);
@@ -50,50 +103,76 @@ for (const scenario of vm.runInContext('Object.keys(SCENARIOS)', context)) {
               if (margin >= 3)
                 assert(rows.some(r => r.burnTrend === 'near-setpoint' && r.gas < 190));
             }
-            if (scenario === 'fade' || scenario === 'refuel') {
+            if (scenario === 'fade') {
               const suspect = rows.find(r => r.burnTrend === 'flue-falling');
               const cooling = rows.find(r => r.burnTrend === 'both-cooling');
               assert(suspect);
-              if (scenario === 'fade') assert(cooling);
+              assert(cooling);
               if (cooling) assert(cooling.time - suspect.time >= 300);
             }
             if (scenario === 'refuel') assert(!rows.at(-1).fading);
             runs++;
           }
 }
+const followSettings = { enabled: true, target: 195, margin: 1.5, maxReduction: 20, dwell: 40, coolingMode: 'follow' };
+const rising = context.simulate('rising', followSettings);
+assert(!rising.some(row => row.burnTrend === 'suspected-fade' || row.burnTrend === 'both-cooling'));
+const original = context.simulate('fade', followSettings);
+const trial = context.simulate('fade', { ...followSettings, confirmCooling: true });
+const suspicion = original.find(r => r.reason === 'cooling-lower');
+assert.equal(suspicion.burnTrend, 'suspected-fade');
+assert.equal(trial[suspicion.time].burnTrend, 'suspected-fade');
+const heldRequest = original[suspicion.time - 1].requested;
+assert.equal(heldRequest, 85);
+const end = trial.find(r => r.time > suspicion.time && r.burnTrend !== 'suspected-fade');
+assert(trial.slice(suspicion.time, end.time).every(r => r.requested === heldRequest));
+assert.equal(end.burnTrend, 'both-cooling');
+assert.equal(end.reason, 'cooling-lower');
+assert.equal(end.requested, heldRequest - 1);
 const replay = context.simulate('refuel', { enabled: true, target: 195, margin: 4, dwell: 50 });
+const controllerCooling = context.simulate('controller-cooling', { enabled: true, target: 195,
+  margin: 1.5, maxReduction: 20, dwell: 40, coolingMode: 'follow', confirmCooling: true, sigmaTaperDelta: 8 });
+assert(!controllerCooling.some(row => row.burnTrend === 'suspected-fade' || row.burnTrend === 'both-cooling'));
+assert(controllerCooling.some(row => row.reason === 'raise' && row.fan < 35));
+for (const maxSetpoint of [70, 80, 85, 86]) {
+  const rows = context.simulate('steady', { enabled: true, maxSetpoint, target: 195, margin: 1.5,
+    maxReduction: 20, dwell: 40, sigmaTaperDelta: 8, coolingMode: 'follow', confirmCooling: true });
+  assert.equal(rows[0].requested, maxSetpoint);
+  assert(rows.every(row => row.requested <= maxSetpoint));
+  assert(rows.every(row => row.requested >= Math.min(maxSetpoint, row.floor)));
+}
+const dacOff = context.simulate('steady', { dacEnabled: false, maxSetpoint: 85, target: 195,
+  margin: 1.5, maxReduction: 20, dwell: 40, sigmaTaperDelta: 8, coolingMode: 'follow', confirmCooling: true });
+assert(dacOff.every(row => row.applied === 65));
+assert(dacOff.some(row => row.requested !== row.applied));
 const earlyTrendTimes = [170, 185, 195, 205].map(target => {
   const rows = context.simulate('fade', { enabled: true, target, margin: 4, dwell: 50, coolingMode: 'follow' });
-  return rows.find(row => row.burnTrend === 'flue-falling').time;
+  return rows.find(row => row.burnTrend === 'flue-falling')?.time;
 });
-assert(earlyTrendTimes[0] > earlyTrendTimes[1]);
+assert.equal(earlyTrendTimes[0], undefined);
 assert(earlyTrendTimes[1] > earlyTrendTimes[2]);
-assert.equal(earlyTrendTimes[2], earlyTrendTimes[3]);
+assert(earlyTrendTimes[2] > earlyTrendTimes[3]);
 const waiting = replay[311];
-assert.equal(waiting.reason, 'hot-wait');
-assert.equal(waiting.wait, 69);
+assert.equal(waiting.reason, 'hot-water-limit');
+assert.equal(waiting.requested, waiting.floor);
 const markedPoint = replay[385];
-assert.equal(markedPoint.gas.toFixed(1), '214.3');
-assert.equal(markedPoint.requested, 81);
-assert.equal(markedPoint.floor, 81);
+assert.equal(markedPoint.gas.toFixed(1), '220.6');
+assert.equal(markedPoint.requested, 83);
+assert.equal(markedPoint.floor, 83);
 assert.equal(markedPoint.reason, 'hot-water-limit');
-const trialAt = 960;
 const baseSettings = { enabled: true, target: 195, margin: 4, dwell: 50 };
 const held = context.simulate('refuel', { ...baseSettings, coolingMode: 'hold' });
 const followed = context.simulate('refuel', { ...baseSettings, coolingMode: 'follow' });
-assert.deepEqual([replay, held, followed].map(rows => Math.round(rows[trialAt].fan)), [70, 61, 51]);
-assert.deepEqual([replay, held, followed].map(rows => rows[trialAt].requested), [85, 80, 77]);
 for (const rows of [held, followed]) {
   const renewed = rows.find(row => row.time >= 1000 && row.burnTrend === 'observing');
   assert(renewed && renewed.time <= 1040);
-  assert.equal(renewed.requested, 85);
+  assert(!renewed.fading);
 }
-for (const [coolingMode, expected] of [['hold', 80], ['follow', 77]]) {
-  const rows = context.simulate('fade', { ...baseSettings, coolingMode });
-  assert(rows[1240].water - 0.3 < 70);
-  assert.equal(rows[1240].requested, expected);
-  assert.equal(rows.at(-1).requested, expected);
-}
+const fadeHeld = context.simulate('fade', { ...baseSettings, coolingMode: 'hold' });
+const fadeFollowed = context.simulate('fade', { ...baseSettings, coolingMode: 'follow' });
+assert.equal(fadeHeld[1240].requested, 85);
+assert(fadeFollowed[1240].requested < fadeHeld[1240].requested);
+assert.equal(fadeFollowed.at(-1).requested, 78);
 for (const maxReduction of [8, 12, 15, 20]) {
   for (const scenario of ['fade', 'refuel', 'rising', 'sensor', 'recovered', 'open']) {
     const rows = context.simulate(scenario, { ...baseSettings, coolingMode: 'follow', maxReduction });
@@ -102,10 +181,7 @@ for (const maxReduction of [8, 12, 15, 20]) {
       assert(!row.early || scenario === 'open');
       if (!row.sampleFresh || row.linkOpen) assert.equal(row.requested, 85);
     }
-    if (scenario === 'fade' && maxReduction === 15) {
-      assert.equal(rows[1500].requested, 72);
-      assert.equal(Math.round(rows[1500].fan), 51);
-    }
+    if (scenario === 'fade') assert(rows[1500].requested >= rows[1500].floor);
   }
 }
 console.log(`${runs} simulator runs passed.`);

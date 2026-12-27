@@ -1,5 +1,25 @@
 # Kazánmérések és grafikonok
 
+## December 24. délután – Újraészlelés 150 °C alatt
+
+Az [összehasonlító forgatókönyv](../kazan-szimulator.html#ujraeszleles) a [history (2).csv](../history%20%282%29.csv) adataival mutatja a két vezérlőváltozat **számított kérését**. A korábbi kódot a szaggatott barna, az újat a folytonos lila vonal jelöli. Az eseménygombok az új kód trendváltásaihoz ugranak. A naplózott TECH-alapjel külön olvasható, a ventilátorjel kizárólag mérési adat.
+
+A modell 16:00:07-től fut, hogy az előző együttes hűlést is a bemenetekből ismerje fel. A látható időszak 16:50–17:40 (UTC+2). A HA-változásokat a legközelebbi másodpercre kerekíti, a füsthőt 10, a TECH vízhőmérsékletét 20 másodpercenként mintázza. Mindkét változat csak megerősített hűléskor csökkent, 1,5 °C vízoldali tartalékkal, legfeljebb 20 °C-kal, legalább 70 másodpercenként egy fokot. A helyi DS18B20 mérése nem áll rendelkezésre. A hőmérsékletek a két kódhoz azonosak, nem reagálnak a számított alapjelre.
+
+Az offline adatfájl (`meresek/december-24-delutan.js`) újragenerálása a projekt gyökeréből: `node meresek/ha-naplo.cjs --delutan`.
+
+## December 23–24. – Home Assistant-visszajátszás
+
+A [szimulátor CSV-s üzemhelyzete](../kazan-szimulator.html#december-24) a [history (1).csv](../history%20%281%29.csv) állapotváltozásait mutatja UTC+2 szerint. Az **Időszak** mezővel a két leégésgyanú (01:10–02:00) és a teljes éjszaka (21:06–06:32) között lehet váltani. Az időpontgombok a naplózott trendváltásokhoz ugranak.
+
+A `last_changed` az állapotváltozás ideje, nem feltétlenül a mérésé. A kijelzés a következő változásig tartja az utolsó állapotot, az `unavailable` időszakokat nem interpolálja. A kazánvíz a TECH mérése, nem a helyi DS18B20. A visszajátszás nem számolja újra a döntéseket. A `file://` megnyitáshoz a HTML mellett a `meresek/december-23-24.js` adatfájl is szükséges. Újragenerálása a projekt gyökeréből: `node meresek/ha-naplo.cjs`.
+
+**Próba: csökkentés csak együttes hűléskor.** A CSV-nézetben a narancssárga szaggatott vonal a gyanú alatt megtartott alapjelet, a pontok a kimaradó `cooling-lower` döntéseket jelzik. A vonal a gyanú törlésekor vagy az együttes hűlés kezdetén véget ér. A többi görbe és a számszerű kijelzések továbbra is a naplót mutatják.
+
+A modellben válaszd a **Fokozatos leégés** üzemhelyzetet és az **Alapjel követi a vízhőt** módot. A próbát bekapcsolva a folytonos görbék az új változatot, a szaggatott összehasonlító vonalak a korábbi követés alapjelét és ventilátorparancsát mutatják. A jelölés törlésével ugyanazon az időponton visszatérhetsz a korábbi működéshez.
+
+## Korábbi mérések
+
 A CSV-k az eredeti képeken látható értékeket és a visszajátszásokhoz korábban kézzel leolvasott pontokat őrzik. A grafikonpontok és az eseményidők közelítések. A kalibrációs táblázat a kézzel felírt mérési értékeket tartalmazza. A tizedesjel pont, az üres mezőhöz nincs rögzített érték.
 
 | Fájl | Forrás és időtengely | Hőmérséklet |

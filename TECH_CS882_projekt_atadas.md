@@ -408,3 +408,27 @@ Ezt a fájlt tekintsd a projekt követelményspecifikációjának és döntési 
 Elsőként vizsgáld meg a rendelkezésre bocsátott meglévő Arduino- és ESPHome-forrásokat, az MQTT topicokat, valamint a szenzorok konfigurációját. A tényleges adatstruktúrák és mérési eredmények alapján frissítsd ezt a specifikációt. Ne találj ki hiányzó GPIO-kat, topicokat, üzemi határértékeket vagy kalibrációs paramétereket. Az első szoftveres cél a helyi mérés, MQTT-integráció és kalibrációs diagnosztika, majd az árnyéküzem; ne aktiváld automatikusan a kazán vezérlését.
 
 A projekt fő mérföldkövei és új, felhasználó által igazolt mérései kerüljenek vissza ebbe a Markdown fájlba, hogy a további munkamenetekben megmaradjon a folytonosság.
+
+### 2026-12-24 – A két leégésgyanú visszajátszása
+
+A [CSV-s üzemhelyzet](kazan-szimulator.html#december-24) a [december 23–24-i HA-export](meresek/README.md) állapotait játssza vissza, nem a modell előrejelzését. December 24-én 01:23:05-kor (UTC+2) az első `suspected-fade` jelzéssel megindult a csökkentés. Öt `cooling-lower` döntés után 01:29:04-kor a gyanú megszűnt, `both-cooling` nélkül. A TECH-alapjel 85-ről 80 °C-ra csökkent, majd 85 °C-ra tért vissza. A 01:45:05-kor kezdődő második gyanú 01:49:25-kor `both-cooling` állapotba váltott. Az exportban nincs helyi DS18B20 és szűrt füsthő, így az első jelzés téves volta nem igazolható. A vezérlési feltételek nem változtak.
+
+### 2026-12-24 – A gyanú és a csökkentés szétválasztása a szimulátorban
+
+A választható próba a `suspected-fade` alatt tartja az addigi alapjelet. Leégés miatti csökkentést csak `both-cooling` esetén enged, a vízoldali korlát és a lépésközi várakozás megtartásával. A naplózott trendet rögzítve az első gyanúnál öt, a másodiknál négy lépés maradna ki. Mindkét esetben 85 °C lenne a tartott érték. A másodiknál a trend 4 perc 20 másodperccel később engedné a csökkentést. Ez a napló döntéseinek összevetése, nem a módosított kazánüzem előrejelzése.
+
+A Fokozatos leégés modellben (195 °C cél, 1,5 °C tartalék, 20 °C maximális csökkentés, 40 s várakozás, 70% üzemi maximum) az első leégési lépés 12:20 helyett 15:00-kor történt. A 16. percben az új próba 79 °C-ot és 58%-ot, a korábbi követés 76 °C-ot és 48%-ot adott. A korai csökkentések elkerülésével tehát tartós hűléskor is késik a visszaszabályozás. Az ESPHome és a DAC működése nem változott. A próba kikapcsolható. A változtatás előtti négy fájl a projekt gyökerében lévő `szimulator-2026-12-24-szetvalasztas-elott.zip` mentésben található.
+
+### 2026-12-24 – A megerősítés feltétele a vezérlőben
+
+A [vezérlő forrásában](kazan/boiler_shadow.h) a `suspected-fade` továbbra is megjelenik a naplóban, de a vezérlő megtartja az addigi kérést (`cooling-hold`), akkor is, ha az még 85 °C. Leégés miatt csak `both-cooling` állapotban léphet 1 °C-kal lejjebb (`cooling-lower`). A vízoldali alsó határ, a védelmi emelés, a lépések közötti legalább 70 másodperc és a trendfelismerés feltételei nem változtak.
+
+A szimulátor jelölőnégyzete csak az összehasonlítást vezérli. Az ESP-re nem történt feltöltés. A módosítás előtti forrás, C++ visszajátszás és ez a napló a `vezerlo-2026-12-24-szetvalasztas-elott.zip` fájlban található. Csak a vezérlő visszaállításához a mentésből a `kazan/boiler_shadow.h` fájlt kell visszamásolni.
+
+### 2026-12-24 – Újabb leégéskövetés 150 °C alatti füsthőnél
+
+A [délutáni naplóban](meresek/README.md) 16:56:17-kor a trend `both-cooling` állapotból `observing` állapotba váltott, 16:56:27-kor a TECH ismét 85 °C-ot jelzett. A 4 °C-os szűrt füsthő-visszaemelkedés továbbra is megszakítja a követést, mert újrarakás is történhetett. Ha közvetlenül előtte már `both-cooling` volt, az új kód nem követel ismét 150 °C-os füsthőt a detektor indításához. A régi időablakokat és referenciaértékeket nem viszi tovább. Hidegindítás, szenzorhiba, célérték közeli vízhő vagy puszta gyanúból történő visszamelegedés után nincs ilyen kivétel.
+
+Az új füsthőeséshez ismét három egymást követő egyperces esés kell a füsthőben és a füst–víz különbségben. A csökkentéshez az új füsthőesés kezdetétől legalább 5 perc, 2 °C vízhőesés és 8 °C szűrt füsthőesés szükséges. Az [összehasonlításban](kazan-szimulator.html#ujraeszleles) 17:01:18-kor új füsthőesés, 17:17:47-kor gyanú, 17:20:07-kor az első 85-ről 84 °C-ra lépés adódott. 17:40-kor a korábbi kód 85 °C-ot, az új 70 °C-ot kért. Ezek rögzített bemenetekkel, a TECH vízhőjével számított értékek, nem a módosított kazánüzem mérései.
+
+Mentés: `vezerlo-szimulator-2026-12-24-ujraeszleles-elott.zip`. A vezérlő visszaállításához a mentett `kazan/boiler_shadow.h` szükséges. A módosítás nem került fel az ESP-re.

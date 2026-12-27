@@ -42,6 +42,7 @@
   .controls{display:grid;gap:17px}
   .field{display:grid;gap:4px;font-size:.87rem;font-weight:600}
   .toggle{display:flex;gap:8px;align-items:center;font-size:.9rem}
+  .key[hidden]{display:none}
   .setting{display:grid;gap:4px}
   .setting label{display:flex;justify-content:space-between;gap:10px;font-size:.84rem;font-weight:600}
   .setting output{white-space:nowrap}
@@ -52,6 +53,22 @@
   .measurements table{width:100%;margin-top:8px;border-collapse:collapse;font-variant-numeric:tabular-nums}
   .measurements th,.measurements td{text-align:right;padding:4px;border-bottom:1px solid var(--line)}
   .measurements p{margin-top:8px;color:var(--muted)}
+  .model-controls{display:contents}
+  body.replay .model-only,body:not(.replay) .replay-only{display:none}
+  .rearm [for="history-range"],.rearm .not-rearm,body:not(.rearm) .rearm-note{display:none}
+  .rearm [for="scenario"]{grid-column:1/-1}
+  .replay .model-note{max-width:80ch}
+  .replay .scenario-description{grid-column:1/-1}
+  .replay .keys .phase::before{height:10px;background:var(--series);border:1px solid #829597}
+  .replay #history-events{display:grid;gap:6px;grid-column:1/-1}
+  #history-events button{display:flex;align-items:center;gap:10px;text-align:left;padding:6px 9px;font-size:.84rem;color:var(--ink);background:var(--paper);border-color:var(--line)}
+  #history-events button:hover{border-color:var(--accent);background:#edf5f2}
+  #history-events button[aria-current]{background:var(--accent);border-color:var(--accent);color:white}
+  #history-events time{font-weight:650}
+  #history-detail{margin-top:6px;font-size:.8rem;color:var(--muted)}
+  #history-error,#rearm-error{color:var(--fail)}
+  @media(max-width:820px){#history-events{grid-template-columns:1fr 1fr}.replay main{padding-block:16px}.replay .workspace{margin-top:12px;gap:10px}.replay .panel{padding:12px}.replay .controls{gap:10px}.replay .controls h2{display:none}.replay canvas{height:105px}.replay #water-chart{height:115px}}
+  @media(max-width:570px){#history-events button{display:grid;gap:1px;font-size:.79rem}.replay .field{min-width:0}}
   @media(max-width:820px){.workspace{grid-template-columns:1fr}.controls{grid-row:1;grid-template-columns:1fr 1fr}.controls h2,.notes{grid-column:1/-1}.scenario-description{align-self:end}}
   @media(max-width:500px){main{padding:22px 10px}.panel{padding:12px}.workspace{gap:12px}.controls{gap:12px;grid-template-columns:1fr}.controls h2,.notes{grid-column:auto}.readouts{grid-template-columns:1fr 1fr}.timeline{gap:7px}.timeline button{padding-inline:8px}}
 </style>
@@ -59,34 +76,42 @@
 <body>
 <main>
   <h1>Kazánszimulátor</h1>
-  <p class="model-note">TECH CS‑882 · A hőgörbék, a Sigma válasza és a célértéklépések szemléltető modellből származnak. A szimulátor offline fut.</p>
+  <p class="model-note model-only">TECH CS‑882 · A hőgörbék, a Sigma válasza és a célértéklépések szemléltető modellből származnak. A szimulátor offline fut.</p>
+  <p class="model-note replay-only not-rearm">Home Assistant · 2026. december 23–24. (UTC+2). A görbék a naplózott állapotokat mutatják. A hézagok adathiányt jelölnek.</p>
+  <p class="model-note rearm-note">December 24. · 16:50–17:40 (UTC+2). Mindkét kód ugyanazokat a hőmérsékleteket kapja. A helyi vízmérést a TECH adata helyettesíti.</p>
+  <p id="history-error" hidden>A CSV-visszajátszás nem érhető el. Ellenőrizd a meresek/december-23-24.js fájlt, majd töltsd újra az oldalt.</p>
+  <p id="rearm-error" hidden>Az újraészleléshez hiányzik a meresek/december-24-delutan.js adatfájl. Pótold, majd töltsd újra az oldalt.</p>
   <div class="workspace">
     <section class="panel" aria-label="Szimulációs eredmények">
       <div class="readouts">
         <div class="readout" style="--series:var(--gas)"><span>Füstgáz</span><output id="gas-value" aria-live="off"></output></div>
         <div class="readout" style="--series:var(--water)"><span>Kazánvíz</span><output id="water-value" aria-live="off"></output></div>
-        <div class="readout" style="--series:var(--set)"><span>TECH-alapjel</span><output id="setpoint-value" aria-live="off"></output></div>
-        <div class="readout" style="--series:var(--fan)"><span>Ventilátor</span><output id="fan-value" aria-live="off"></output></div>
+        <div class="readout not-rearm" style="--series:var(--set)"><span>TECH-alapjel</span><output id="setpoint-value" aria-live="off"></output></div>
+        <div class="readout not-rearm" style="--series:var(--fan)"><span>Ventilátor</span><output id="fan-value" aria-live="off"></output></div>
+        <div class="readout rearm-note" style="--series:#a64b09;border-top-style:dashed"><span>Korábbi kód</span><output id="old-request" aria-live="off"></output></div>
+        <div class="readout rearm-note" style="--series:var(--set)"><span>Új kód</span><output id="new-request" aria-live="off"></output></div>
       </div>
       <p class="status" id="status" role="status"></p>
+      <p class="replay-only" id="history-detail"></p>
       <div class="plots">
         <p class="plot-title">Füstgáz · °C</p>
-        <canvas id="gas-chart" role="img" aria-label="A füstgáz-hőmérséklet és a vizsgálati sáv időgrafikonja"></canvas>
+        <div class="keys replay-only">
+          <span class="key phase" style="--series:#f9e9cf">Leégésgyanú</span>
+          <span class="key phase" style="--series:#d9efe9">Együtt hűlés</span>
+        </div>
+        <canvas id="gas-chart" role="img" aria-label="A füstgáz-hőmérséklet időgrafikonja"></canvas>
         <p class="plot-title">Kazánvíz és célérték · °C</p>
-        <canvas id="water-chart" role="img" aria-label="A kazánvíz, az alkalmazott alapjel, a dinamikus alsó határ és a maximális alapjel időgrafikonja"></canvas>
+        <canvas id="water-chart" role="img" aria-label="A kazánvíz és a TECH-alapjel időgrafikonja"></canvas>
         <div class="keys" aria-label="Jelmagyarázat">
           <span class="key" style="--series:var(--water)">Kazánvíz</span>
-          <span class="key" style="--series:var(--set)">TECH-alapjel</span>
-          <span class="key dashed" style="--series:#9a640b">Csökkentési határ</span>
-          <span class="key dashed" style="--series:#556b72">Max. alapjel</span>
+          <span class="key not-rearm" style="--series:var(--set)">TECH-alapjel</span>
+          <span class="key rearm-note" style="--series:var(--set)">Új kód</span>
+          <span class="key dashed" id="comparison-key" style="--series:#a64b09" hidden></span>
+          <span class="key dashed model-only" style="--series:#9a640b">Csökkentési határ</span>
+          <span class="key dashed model-only" style="--series:#556b72">Max. alapjel</span>
         </div>
-        <p class="plot-title">Ventilátorvezérlés · %</p>
-        <canvas id="fan-chart" role="img" aria-label="A modell szerinti ventilátorvezérlés időgrafikonja"></canvas>
-        <div class="keys" id="fan-comparison" hidden>
-          <span class="key" style="--series:var(--fan)">Kiválasztott próba</span>
-          <span class="key dashed" style="--series:#556b72">Jelenlegi szabály</span>
-          <output id="baseline-fan" aria-live="off"></output>
-        </div>
+        <p class="plot-title">Ventilátorvezérlés · %<span class="rearm-note"> · csak a naplózott jel</span></p>
+        <canvas id="fan-chart" role="img" aria-label="A ventilátorparancs időgrafikonja"></canvas>
       </div>
       <div class="timeline">
         <button id="play" type="button">Lejátszás</button>
@@ -104,6 +129,9 @@
           <option value="reload" selected>Újrarakás működés közben</option>
           <option value="burnout">Leégés</option>
           <option value="fade">Fokozatos leégés</option>
+          <option value="controller-cooling">Hűlés a ventilátor visszavétele után</option>
+          <option value="history">Leégés · dec. 23–24. (CSV)</option>
+          <option value="rearm">Újraészlelés 150 °C alatt · dec. 24. (CSV)</option>
           <option value="refuel">Lehűlés után újabb felfutás</option>
           <option value="low-load">Csökkenő pufferoldali hőelvétel</option>
           <option value="noise">Rövid füstgázkiugrások</option>
@@ -112,26 +140,28 @@
           <option value="open">Analóg jelvezeték szakadása</option>
         </select>
       </label>
-      <p class="scenario-description" id="scenario-description"></p>
-      <label class="field" for="cooling-mode">Leégési próba a modellben
-        <select id="cooling-mode">
-          <option value="current">Jelenlegi szabály</option>
-          <option value="hold">Alapjel megtartása</option>
-          <option value="follow" selected>Alapjel követi a vízhőt</option>
+      <label class="field replay-only" for="history-range">Időszak
+        <select id="history-range">
+          <option value="focus">Két gyanú · 01:10–02:00</option>
+          <option value="full">Teljes éjszaka · 21:06–06:32</option>
         </select>
       </label>
-      <label class="toggle"><input id="enabled" type="checkbox" checked> Kiegészítő szabályozás</label>
+      <nav class="replay-only" id="history-events" aria-label="Ugrás a napló eseményeihez"></nav>
+      <p class="scenario-description model-only" id="scenario-description"></p>
+      <p class="scenario-description replay-only" id="history-note"></p>
+      <div class="model-controls model-only">
+      <label class="toggle"><input id="dac-enabled" type="checkbox" checked> Automatikus DAC kimenet</label>
       <div class="setting">
-        <label for="ignition-fan">Zárt ajtós begyújtás a modellben <output id="ignition-fan-label"></output></label>
-        <input id="ignition-fan" type="range" min="35" max="100" value="70">
-      </div>
-      <div class="setting">
-        <label for="running-fan">Üzemi ventilátormaximum <output id="running-fan-label"></output></label>
-        <input id="running-fan" type="range" min="35" max="100" value="70">
+        <label for="max-setpoint">Kazán maximális vízhő alapjele <output id="max-setpoint-label"></output></label>
+        <input id="max-setpoint" type="range" min="70" max="86" value="85" step="1">
       </div>
       <div class="setting">
         <label for="target">Füstgázsáv közepe <output id="target-label"></output></label>
         <input id="target" type="range" min="170" max="230" value="195">
+      </div>
+      <div class="setting">
+        <label for="sigma-taper-delta">TECH Sigma visszaszabályozási sávja <output id="sigma-taper-delta-label"></output></label>
+        <input id="sigma-taper-delta" type="range" min="1" max="20" value="8" step="0.5">
       </div>
       <div class="setting">
         <label for="margin">Teljes vízoldali tartalék <output id="margin-label"></output></label>
@@ -145,23 +175,34 @@
         <label for="dwell">Normál lépések várakozása <output id="dwell-label"></output></label>
         <input id="dwell" type="range" min="20" max="120" value="40" step="10">
       </div>
-      <p class="notes">A 85 °C-os alapjel, az 1 °C-os lépés és a maximális csökkentés próbabeállítás. A 77 °C alatti alapjelhez a bemenet még nincs kimérve.</p>
+      <p class="notes">A ventilátormodell 5% minimumot, 70% maximumot és 8 °C-os Sigma sávot feltételez. A teljes igényt az alapjel és a vízhő különbségéből becsüli, nem fordulatszám-visszajelzésből. Leégésgyanú csak teljes igénynél indul; ha az alapjelcsökkentés már visszavette a ventilátort, a hideg füstgázág visszaemelheti az alapjelet.</p>
+      <p class="notes">Az alapjel csökkentése és visszaemelése 1 °C-os lépésekben történik. A csúszkák a HA-ban mentett ESP-paramétereket tükrözik.</p>
       <details class="measurements">
-        <summary>Kimért TECH-bemenet · 4 pont</summary>
+        <summary>Kimért TECH-bemenet · 11 pont</summary>
         <table aria-label="Mért 0–10 V bemeneti pontok">
           <thead><tr><th scope="col">Feszültség</th><th scope="col">Kért vízhőmérséklet</th></tr></thead>
           <tbody>
-            <tr><td>1,31 V</td><td>68 °C</td></tr>
-            <tr><td>3,23 V</td><td>72 °C</td></tr>
-            <tr><td>4,55 V</td><td>75 °C</td></tr>
-            <tr><td>6,45 V</td><td>76 °C</td></tr>
+            <tr><td>0 V</td><td>65 °C</td></tr>
+            <tr><td>1 V</td><td>67 °C</td></tr>
+            <tr><td>2 V</td><td>69 °C</td></tr>
+            <tr><td>3 V</td><td>71 °C</td></tr>
+            <tr><td>4 V</td><td>73 °C</td></tr>
+            <tr><td>5 V</td><td>75 °C</td></tr>
+            <tr><td>6 V</td><td>78 °C</td></tr>
+            <tr><td>7 V</td><td>80 °C</td></tr>
+            <tr><td>8 V</td><td>82 °C</td></tr>
+            <tr><td>9 V</td><td>84 °C</td></tr>
+            <tr><td>10 V</td><td>86 °C</td></tr>
           </tbody>
         </table>
-        <p>A 77–85 °C-os tartományhoz még nincs kimért pont. A modell egyelőre csak hőmérséklet-alapjelet mutat.</p>
+        <p>A DAC a kimért pontok között lineárisan interpolál. A maximális alapjel csak 70–86 °C között állítható.</p>
       </details>
+      </div>
     </aside>
   </div>
 </main>
+<script src="meresek/december-23-24.js"></script>
+<script src="meresek/december-24-delutan.js"></script>
 <script id="boiler-model">
 const STEP = 1;
 const END = 25 * 60;
@@ -170,13 +211,76 @@ const MODEL_MIN_WATER = 70;
 const MODEL_MIN_SETPOINT = 65;
 const MODEL_MAX_REDUCTION = 8;
 const OPEN_INPUT_SETPOINT = 65;
-const MODEL_MIN_FAN = 35;
+const MODEL_MIN_FAN = 5;
 const MODEL_REFERENCE_FAN = 70;
 const WATER_SAMPLE_INTERVAL = 20;
 const WATER_MAX_AGE = 30;
 const MODEL_QUALIFY_SECONDS = 120;
+
+function coolingAllowsStep(trend, confirmCooling) {
+  return trend === 'both-cooling' || (!confirmCooling && trend === 'suspected-fade');
+}
+
+// Only compare logged decisions. Without local water samples we cannot replay
+// the controller's floor or predict the boiler's response after confirmation.
+function historyHolds(rows) {
+  const holds = [];
+  let hold;
+  for (let i = 1; i < rows.length; i++) {
+    const { time, burnTrend, reason, applied } = rows[i];
+    const blocked = coolingAllowsStep(burnTrend, false) && !coolingAllowsStep(burnTrend, true);
+    if (!blocked || !Number.isFinite(applied) || (reason !== 'cooling-hold' && reason !== 'cooling-lower')) {
+      if (hold) hold.end = time;
+      hold = null;
+      continue;
+    }
+    // Count each pulse once, even if HA published its reason before the trend.
+    if (reason !== 'cooling-lower' || (hold && rows[i - 1].reason === reason)) continue;
+    if (!hold) {
+      hold = { start: time, end: rows.at(-1).time, target: applied, steps: [] };
+      holds.push(hold);
+    }
+    hold.steps.push(time);
+  }
+  return holds;
+}
+
+function replayHistory(changes, full) {
+  const start = full ? changes[0][0] : Date.parse('2026-12-24T01:10:00+02:00');
+  const end = full ? changes.at(-1)[0] : Date.parse('2026-12-24T02:00:00+02:00');
+  const duration = (end - start) / 1000;
+  const rows = [{ time: 0 }];
+  for (const [at, update] of changes) {
+    if (at > end) break;
+    // HA records changes, not simultaneous samples. Keep explicit gaps as null.
+    if (at <= start) Object.assign(rows[0], update);
+    else rows.push({ ...rows.at(-1), ...update, time: (at - start) / 1000 });
+  }
+  if (rows.at(-1).time < duration) rows.push({ ...rows.at(-1), time: duration });
+  const events = [];
+  let suspicion = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const { burnTrend, time } = rows[i];
+    const previous = rows[i - 1].burnTrend;
+    if (burnTrend === previous) continue;
+    if (burnTrend === 'suspected-fade')
+      events.push({ time, label: `${++suspicion}. leégésgyanú`, color: '#f9e9cf' });
+    else if (burnTrend === 'both-cooling')
+      events.push({ time, label: 'Együtt hűlés', color: '#d9efe9' });
+    else if (previous === 'suspected-fade' && burnTrend === 'observing')
+      events.push({ time, label: 'Gyanú törölve' });
+  }
+  return { start, duration, rows, events, full };
+}
+
+function logTime(start, seconds) {
+  const local = start + Math.round(seconds * 1000) + 2 * 3600000;
+  return new Date(local).toISOString().slice(11, 19);
+}
+
 const SCENARIOS = {
   fade: 'Tartós égés után gyengül a hőtermelés. A füsthő a csökkenő tüzelőanyag és a ventilátor becsült hatására változik. A 16:00 pontnál válts a leégési próbák között.',
+  'controller-cooling': 'A magas füstgáz miatt az alapjel csökken, a Sigma visszaveszi a ventilátort, és emiatt esik a füsthő. A modell ezt nem nevezi leégésnek: a hideg füstgázág lépésenként emeli vissza az alapjelet.',
   refuel: 'A forgatókönyv csökkenő hőtermelést, majd újabb felfutást játszik le. A füsthő a ventilátorra is reagál.',
   'low-load': 'A füsthő esik, a forró kazánvíz közel marad a célértékhez. A leégés megítélése szünetel.',
   steady: 'Az égés tartósan a füstgázsáv felett indul. Nézd meg, hogyan lép le az alapjel.',
@@ -190,22 +294,36 @@ const SCENARIOS = {
   open: 'A 10. perctől megszakad az analóg vezeték. A modell még azonnali visszaadási kísérlet mellett is 65 °C-os TECH-alapjelet mutat.'
 };
 
-function observeBurnTrend(state, time, gas, water, fresh, margin, target) {
+function observeBurnTrend(state, time, gas, water, fresh, margin, target,
+                          requested = MAX_SETPOINT, sigmaTaperDelta = 8, rearm = true,
+                          maxSetpoint = MAX_SETPOINT) {
   const gap = gas - water;
-  const nearLimit = MAX_SETPOINT - margin;
+  const nearLimit = maxSetpoint - margin;
   state.nearSetpoint = fresh && (water >= nearLimit || (state.nearSetpoint && water > nearLimit - 1));
   if (!fresh) { state.trend = null; return 'observing'; }
   if (state.nearSetpoint) { state.trend = null; return 'near-setpoint'; }
+  // Fade must begin while Sigma is asked for full output. If our own setpoint
+  // reduction enters the taper band before confirmation, clear the candidate
+  // and let cold-gas control recover. Preserve a fade already confirmed under
+  // full demand so it can be followed down deliberately.
+  if (requested - water < sigmaTaperDelta && state.trend?.stage !== 'both-cooling') {
+    state.trend = null;
+    return 'observing';
+  }
   if (gap < 8 && (!state.trend || state.trend.stage === 'observing')) {
     state.trend = null;
     return 'observing';
   }
-  const t = state.trend ??= { at: time, gas, gap, count: 0, armed: false, stage: 'observing' };
+  const t = state.trend ??= { armed: false, stage: 'observing' };
+  if (t.at === undefined) Object.assign(t, { at: time, gas, gap, count: 0 });
   t.active = gap >= 70 && gas >= 150 ? (t.active ?? time) : null;
   if (t.active !== null && time - t.active >= 120) t.armed = true;
   if (t.stage !== 'observing') {
     t.trough = Math.min(t.trough, gas);
-    if (gas >= t.trough + 4) { state.trend = null; return 'observing'; }
+    if (gas >= t.trough + 4) {
+      state.trend = rearm && t.stage === 'both-cooling' ? { armed: true, stage: 'observing' } : null;
+      return 'observing';
+    }
     const waterDrop = t.coolingStartWater - water;
     if (waterDrop <= 0.5) t.stage = 'flue-falling';
     else if (time - t.coolingStartedAt >= 300 && waterDrop >= 2 && t.coolingStartGas - gas >= 8)
@@ -224,17 +342,18 @@ function observeBurnTrend(state, time, gas, water, fresh, margin, target) {
 }
 
 function chooseSetpoint(state, input, settings) {
+  const maxSetpoint = settings.maxSetpoint ?? MAX_SETPOINT;
   const floor = Math.ceil(Math.max(MODEL_MIN_SETPOINT, input.sampledWater + settings.margin,
-    MAX_SETPOINT - (settings.maxReduction ?? MODEL_MAX_REDUCTION)));
+    maxSetpoint - (settings.maxReduction ?? MODEL_MAX_REDUCTION)));
   const coolingMode = settings.coolingMode ?? 'current';
   if (!input.sampleFresh || input.burnTrend === 'observing' || input.burnTrend === 'near-setpoint')
     state.coolingEligible = false;
   const coolingTrial = coolingMode !== 'current' &&
-    ((state.hasLimited && state.requested < MAX_SETPOINT &&
+    ((state.hasLimited && state.requested < maxSetpoint &&
       (input.burnTrend === 'flue-falling' || input.fading)) ||
      (coolingMode === 'follow' && input.fading) ||
      (coolingMode === 'follow' && state.coolingEligible &&
-      (input.sampledWater >= MODEL_MIN_WATER || state.requested < MAX_SETPOINT)));
+      (input.sampledWater >= MODEL_MIN_WATER || state.requested < maxSetpoint)));
   const normalWindow = input.sampledWater >= MODEL_MIN_WATER && input.filteredGas >= settings.target - 20;
   const phaseAllowed = input.phase === 'run' && (normalWindow || coolingTrial);
   if (!input.sampleFresh || input.linkOpen || !phaseAllowed) {
@@ -243,18 +362,18 @@ function chooseSetpoint(state, input, settings) {
     state.hotSince = null;
     state.coldSince = null;
   }
-  if (state.released || !settings.enabled || !input.sampleFresh || !phaseAllowed) {
-    state.requested = MAX_SETPOINT;
+  if (state.released || !input.sampleFresh || !phaseAllowed) {
+    state.requested = maxSetpoint;
     return { floor, reason: 'factory' };
   }
   state.phaseSince ??= input.time;
-  const minimumRequest = Math.min(floor, MAX_SETPOINT);
+  const minimumRequest = Math.min(floor, maxSetpoint);
   if (state.requested < minimumRequest) {
     state.requested = minimumRequest;
     state.changedAt = input.time;
     return { floor, reason: 'water-floor-raise' };
   }
-  if (floor >= MAX_SETPOINT) return { floor, reason: 'water-limit' };
+  if (floor >= maxSetpoint) return { floor, reason: 'water-limit' };
   if (!input.fading && input.time - state.phaseSince < MODEL_QUALIFY_SECONDS)
     return { floor, reason: 'qualifying' };
   if (input.burnTrend === 'flue-falling') state.coolingEligible = true;
@@ -263,13 +382,14 @@ function chooseSetpoint(state, input, settings) {
   if (coolingTrial) {
     state.hotSince = null;
     state.coldSince = null;
-    if (coolingMode === 'follow' && input.fading && canStep && state.requested - 1 >= floor) {
+    if (coolingMode === 'follow' && coolingAllowsStep(input.burnTrend, settings.confirmCooling) &&
+        canStep && state.requested - 1 >= floor) {
       state.requested -= 1;
       state.hasLimited = true;
       state.changedAt = input.time;
       return { floor, reason: 'cooling-lower' };
     }
-    return { floor, reason: state.requested < MAX_SETPOINT ? 'cooling-hold' : 'cooling-wait' };
+    return { floor, reason: state.requested < maxSetpoint ? 'cooling-hold' : 'cooling-wait' };
   }
   state.hotSince = input.filteredGas > settings.target + 5 ? (state.hotSince ?? input.time) : null;
   state.coldSince = !input.fading && input.filteredGas < settings.target - 5 ? (state.coldSince ?? input.time) : null;
@@ -280,7 +400,7 @@ function chooseSetpoint(state, input, settings) {
     state.changedAt = input.time;
     return { floor, reason: 'lower' };
   }
-  if (canStep && state.coldSince !== null && input.time - state.coldSince >= settings.dwell && state.requested < MAX_SETPOINT) {
+  if (canStep && state.coldSince !== null && input.time - state.coldSince >= settings.dwell && state.requested < maxSetpoint) {
     state.requested += 1;
     state.changedAt = input.time;
     return { floor, reason: 'raise' };
@@ -292,9 +412,62 @@ function chooseSetpoint(state, input, settings) {
   return { floor, reason: 'hold' };
 }
 
-function simulate(scenario, settings) {
-  const state = { requested: MAX_SETPOINT, changedAt: 0, hotSince: null, coldSince: null, phaseSince: null,
+function initialController(maxSetpoint = MAX_SETPOINT) {
+  return { requested: maxSetpoint, changedAt: 0, hotSince: null, coldSince: null, phaseSince: null,
     released: false, hasLimited: false };
+}
+
+function replayRearm(changes) {
+  const start = Date.parse('2026-12-24T16:50:00+02:00');
+  const duration = 50 * 60;
+  // Start before the original burn was confirmed. HA reports changes, not every sample.
+  const warmup = Date.parse('2026-12-24T16:00:07+02:00');
+  const settings = { enabled: true, margin: 1.5, maxReduction: 20, dwell: 40,
+    coolingMode: 'follow', confirmCooling: true, sigmaTaperDelta: 8 };
+  const previous = initialController(), revised = initialController();
+  const rows = [], events = [];
+  const log = {};
+  let index = 0, filteredGas, sampledWater;
+  for (let at = warmup; at <= start + duration * 1000; at += 1000) {
+    const time = (at - warmup) / 1000;
+    // Align the HA timestamps to the nearest controller second.
+    while (index < changes.length && changes[index][0] < at + 500)
+      Object.assign(log, changes[index++][1]);
+    if (![log.gas, log.water, log.target].every(Number.isFinite))
+      throw new Error(`Hiányzó hőmérséklet vagy célérték: ${logTime(warmup, time)}`);
+    if (time % 10 === 0) {
+      filteredGas ??= log.gas;
+      filteredGas += (1 - Math.exp(-10 / 20)) * (log.gas - filteredGas);
+    }
+    if (time % WATER_SAMPLE_INTERVAL === 0) sampledWater = log.water;
+    settings.target = log.target;
+    for (const state of [previous, revised]) {
+      const burnTrend = observeBurnTrend(state, time, filteredGas, sampledWater, true,
+        settings.margin, settings.target, state.requested, settings.sigmaTaperDelta, state === revised);
+      const fading = burnTrend === 'suspected-fade' || burnTrend === 'both-cooling';
+      chooseSetpoint(state, { time, filteredGas, sampledWater, sampleFresh: true,
+        phase: 'run', linkOpen: false, burnTrend, fading }, settings);
+      state.burnTrend = burnTrend;
+    }
+    if (at < start) continue;
+    const offset = (at - start) / 1000;
+    const trend = revised.burnTrend;
+    if (rows.length && trend !== rows.at(-1).newTrend) {
+      if (trend === 'observing') events.push({ time: offset, label: '85 °C visszaadása' });
+      if (trend === 'flue-falling') events.push({ time: offset, label: 'Újabb füsthőesés' });
+      if (trend === 'suspected-fade') events.push({ time: offset, label: 'Újabb gyanú', color: '#f9e9cf' });
+      if (trend === 'both-cooling') events.push({ time: offset, label: 'Követés újra', color: '#d9efe9' });
+    }
+    rows.push({ ...log, time: offset, oldTrend: previous.burnTrend, newTrend: trend,
+      oldRequest: previous.requested, newRequest: revised.requested });
+  }
+  return { start, duration, rows, events, rearm: true };
+}
+
+function simulate(scenario, settings) {
+  const maxSetpoint = settings.maxSetpoint ?? MAX_SETPOINT;
+  const dacEnabled = settings.dacEnabled ?? true;
+  const state = initialController(maxSetpoint);
   const samples = [];
   const commandHistory = [];
   let water = scenario === 'low-load' ? 83 : 73;
@@ -304,6 +477,7 @@ function simulate(scenario, settings) {
   let lastWaterSample = 0;
   let sustaining = false;
   let early = false;
+  let dacApplied = OPEN_INPUT_SETPOINT;
   const ignitionFan = settings.ignitionFan ?? MODEL_REFERENCE_FAN;
   const runningFan = settings.runningFan ?? MODEL_REFERENCE_FAN;
   for (let time = 0; time <= END; time += STEP) {
@@ -321,10 +495,13 @@ function simulate(scenario, settings) {
     const sampleFresh = time - lastWaterSample <= WATER_MAX_AGE;
     const noise = scenario === 'noise' && time % 100 < 10 ? 22 : 0;
     const gasReading = gas + noise;
-    const burnTrend = observeBurnTrend(state, time, filteredGas, sampledWater, sampleFresh, settings.margin, settings.target);
+    const burnTrend = observeBurnTrend(state, time, filteredGas, sampledWater, sampleFresh,
+      settings.margin, settings.target, state.requested, settings.sigmaTaperDelta ?? 8, true, maxSetpoint);
     const fading = burnTrend === 'suspected-fade' || burnTrend === 'both-cooling';
     const { floor, reason, wait } = chooseSetpoint(state, { sampledWater, sampleFresh, linkOpen, phase, time, filteredGas, burnTrend, fading }, settings);
-    const applied = linkOpen ? OPEN_INPUT_SETPOINT : state.requested;
+    const applied = linkOpen ? OPEN_INPUT_SETPOINT : dacEnabled && sampleFresh
+      ? state.requested : dacApplied;
+    if (dacEnabled && sampleFresh && !linkOpen) dacApplied = state.requested;
     commandHistory.push(applied);
     const delaySamples = Math.ceil((settings.sigmaDelay ?? 10) / STEP);
     const fanGap = commandHistory[Math.max(0, commandHistory.length - 1 - delaySamples)] - water;
@@ -335,22 +512,25 @@ function simulate(scenario, settings) {
     }
     if (!sustaining && phase === 'run' && gap <= 0) {
       sustaining = true;
-      early = water < MAX_SETPOINT;
+      early = water < maxSetpoint;
     }
     let fan = 0;
     if (doorOpen) fan = 100;
     else if (!sustaining && phase !== 'burnout') {
       if (phase === 'ignition') fan = ignitionFan;
       else if (phase === 'reload') fan = MODEL_REFERENCE_FAN;
-      else fan = MODEL_MIN_FAN + (runningFan - MODEL_MIN_FAN) * Math.max(0, Math.min(1, fanGap / 10));
+      else fan = MODEL_MIN_FAN + (runningFan - MODEL_MIN_FAN) * Math.max(0,
+        Math.min(1, fanGap / (settings.sigmaTaperDelta ?? 8)));
     }
     samples.push({ time, water, gas: gasReading, fan, applied, requested: state.requested, floor, reason, wait,
       early, sustaining, linkOpen, sensorFailed, sampleFresh, phase, doorOpen, burnTrend, fading, locked: state.released });
 
     const declining = (scenario === 'fade' || scenario === 'refuel' || scenario === 'low-load') && time >= 300 &&
       !(scenario === 'refuel' && time >= 1000);
-    const gasEquilibrium = declining ? Math.max(78, 225 - (time - 300) * 0.14 + (fan - MODEL_REFERENCE_FAN) * 0.45) :
-      fan === 0 ? 105 : scenario === 'noise' ? 196 : 175 + (fan - MODEL_MIN_FAN) * 1.7;
+    const gasEquilibrium = scenario === 'controller-cooling'
+      ? time < 720 ? 210 + fan * 0.15 : 135 + fan
+      : declining ? Math.max(78, 225 - (time - 300) * 0.14 + (fan - MODEL_REFERENCE_FAN) * 0.45)
+      : fan === 0 ? 105 : scenario === 'noise' ? 196 : 175 + (fan - MODEL_MIN_FAN) * 1.7;
     gas += (gasEquilibrium - gas) * STEP / 75;
     filteredGas += (gasReading - filteredGas) * STEP / 20;
     const heatPulse = scenario === 'rising' && time >= 480 && time < 800 ? 0.024 : 0;
@@ -365,14 +545,15 @@ const byId = id => document.getElementById(id);
 const timeline = byId('time');
 const play = byId('play');
 const status = byId('status');
-const inputs = { scenario: byId('scenario'), enabled: byId('enabled'), coolingMode: byId('cooling-mode'),
-  maxReduction: byId('max-reduction'),
-  target: byId('target'), margin: byId('margin'), dwell: byId('dwell'),
-  ignitionFan: byId('ignition-fan'), runningFan: byId('running-fan') };
+const historyRange = byId('history-range');
+const historyEvents = byId('history-events');
+const inputs = { scenario: byId('scenario'), dacEnabled: byId('dac-enabled'), maxSetpoint: byId('max-setpoint'),
+  maxReduction: byId('max-reduction'), target: byId('target'), sigmaTaperDelta: byId('sigma-taper-delta'),
+  margin: byId('margin'), dwell: byId('dwell') };
 const fmt = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 1 });
 let settings;
 let samples;
-let baselineSamples;
+let replay = null;
 let playing = false;
 let lastFrame;
 let elapsed = 0;
@@ -399,9 +580,20 @@ function drawChart(chart, current) {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
   const left = 34, right = width - 15, top = 10, bottom = height - 23;
-  const x = t => left + (t / END) * (right - left);
+  const x = t => left + (t / (replay ? replay.duration : END)) * (right - left);
   const y = value => bottom - (value - low) / (high - low) * (bottom - top);
-  if (canvas.id === 'gas-chart') {
+  if (replay) {
+    if (replay.rearm && canvas.id !== 'fan-chart' && samples[0].newTrend === 'both-cooling') {
+      ctx.fillStyle = '#d9efe9';
+      ctx.fillRect(left, top, x(replay.events[0]?.time ?? replay.duration) - left, bottom - top);
+    }
+    replay.events.forEach((event, i) => {
+      if (!event.color || (replay.rearm && canvas.id === 'fan-chart')) return;
+      const until = replay.events[i + 1]?.time ?? replay.duration;
+      ctx.fillStyle = event.color;
+      ctx.fillRect(x(event.time), top, x(until) - x(event.time), bottom - top);
+    });
+  } else if (canvas.id === 'gas-chart') {
     ctx.fillStyle = '#f9e9df';
     ctx.fillRect(left, y(settings.target + 5), right - left, y(settings.target - 5) - y(settings.target + 5));
   }
@@ -417,32 +609,55 @@ function drawChart(chart, current) {
     ctx.textAlign = 'right';
     ctx.fillText(tick, left - 6, y(tick) + 4);
   }
-  for (const minute of [0, 5, 10, 15, 20, 25]) {
-    ctx.textAlign = minute === 25 ? 'right' : 'center';
-    ctx.fillText(minute === 25 ? '25 p' : minute, x(minute * 60), height - 5);
+  if (replay) {
+    const spacing = replay.full ? 7200 : 600;
+    const start = replay.start / 1000;
+    ctx.textAlign = 'center';
+    for (let t = Math.ceil(start / spacing) * spacing; t <= start + replay.duration; t += spacing)
+      ctx.fillText(logTime(replay.start, t - start).slice(0, 5), x(t - start), height - 5);
+  } else {
+    for (const minute of [0, 5, 10, 15, 20, 25]) {
+      ctx.textAlign = minute === 25 ? 'right' : 'center';
+      ctx.fillText(minute === 25 ? '25 p' : minute, x(minute * 60), height - 5);
+    }
   }
   ctx.save();
   ctx.beginPath();
   ctx.rect(left, top - 1, right - left, bottom - top + 2);
   ctx.clip();
-  const comparisonTraces = canvas.id === 'fan-chart' && baselineSamples
-    ? [['fan', '#556b72', true, baselineSamples], ...traces] : traces;
-  for (const [field, color, dashed, rows = samples] of comparisonTraces) {
+  for (const [field, color, dashed, rows = samples] of traces) {
+    if (replay && (field === 'floor' || field === 'max')) continue;
     ctx.strokeStyle = color;
     ctx.lineWidth = dashed ? 1.4 : 2;
     ctx.setLineDash(dashed ? [5, 4] : []);
     ctx.beginPath();
-    for (const [index, item] of rows.entries()) {
-      const value = field === 'max' ? MAX_SETPOINT : item[field];
-      if (index === 0) ctx.moveTo(x(item.time), y(value));
-      else {
-        if (field === 'applied' || field === 'floor') {
-          ctx.lineTo(x(item.time), y(rows[index - 1][field]));
-        }
-        ctx.lineTo(x(item.time), y(value));
+    let previous;
+    for (const item of rows) {
+      const value = field === 'max' ? (replay ? MAX_SETPOINT : settings?.maxSetpoint ?? MAX_SETPOINT) : item[field];
+      if (Number.isFinite(previous) && (replay || field === 'applied' || field === 'floor'))
+        ctx.lineTo(x(item.time), y(previous));
+      if (Number.isFinite(value)) {
+        if (Number.isFinite(previous)) ctx.lineTo(x(item.time), y(value));
+        else ctx.moveTo(x(item.time), y(value));
       }
+      previous = value;
     }
     ctx.stroke();
+  }
+  if (canvas.id === 'water-chart' && replay?.holds) {
+    ctx.strokeStyle = ctx.fillStyle = '#a64b09';
+    ctx.setLineDash([5, 4]);
+    for (const hold of replay.holds) {
+      ctx.beginPath();
+      ctx.moveTo(x(hold.start), y(hold.target));
+      ctx.lineTo(x(hold.end), y(hold.target));
+      ctx.stroke();
+      for (const time of hold.steps) {
+        ctx.beginPath();
+        ctx.arc(x(time), y(hold.target), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
   ctx.setLineDash([]);
   ctx.strokeStyle = current.early ? '#9c3127' : '#344c54';
@@ -456,7 +671,8 @@ function drawChart(chart, current) {
 
 function updateStatus(current) {
   let label = 'A modell tartja a célértéket.';
-  if (current.linkOpen) label = 'Jelszakadás: az ESP 85 °C-ot kér, a TECH 65 °C-ra vált.';
+  if (!settings.dacEnabled) label = 'Az automatikus DAC ki van kapcsolva; a modell kimenete 65 °C-on marad.';
+  else if (current.linkOpen) label = `Jelszakadás: az ESP ${fmt.format(settings.maxSetpoint)} °C-ot kér, a TECH 65 °C-ra vált.`;
   else if (!current.sampleFresh) label = 'Elavult vízminta: visszaadás a teljes alapjelre.';
   else if (current.sensorFailed) label = 'A vízszenzor nem küld új mintát.';
   else if (current.doorOpen) label = 'Nyitott ajtó: 100%-os elszívási parancs.';
@@ -464,7 +680,7 @@ function updateStatus(current) {
   else if (current.phase === 'reload') label = 'Újrarakás: visszaadás a teljes alapjelre.';
   else if (current.phase === 'burnout') label = 'Leégés: a ventilátor leállítása gyári működés.';
   else if (current.locked) label = 'Teljes alapjel. A korlátozás nem indul újra automatikusan.';
-  else if (current.reason === 'factory') label = 'Gyári alapjel. Kiegészítő korlátozás kikapcsolva.';
+  else if (current.reason === 'factory') label = `A szabályozó visszaadja a beállított maximális, ${fmt.format(settings.maxSetpoint)} °C-os alapjelet.`;
   else if (current.reason === 'qualifying') label = 'Égési ablak figyelése a csökkentés előtt.';
   else if (current.reason === 'water-limit') label = 'Vízoldali korlát: további csökkentés tiltva.';
   else if (current.reason === 'water-floor-raise') label = 'A modell az új vízoldali alsó határig emelte az alapjelet.';
@@ -472,40 +688,88 @@ function updateStatus(current) {
     label = `A füsthő a célsáv fölött van. Az alapjel alsó határa most ${fmt.format(current.floor)} °C a vízoldali tartalék miatt.`;
   else if (current.reason === 'hot-wait')
     label = `A füsthő a célsáv fölött van. A következő lehetséges csökkentésig ${current.wait} mp van hátra.`;
+  else if (current.burnTrend === 'suspected-fade' &&
+           (current.reason === 'cooling-hold' || current.reason === 'cooling-wait'))
+    label = `Leégésgyanú: a szabályozó ${current.requested} °C-on tart, amíg a vízhő is megerősíti a hűlést.`;
   else if (current.reason === 'cooling-hold')
     label = current.requested - 1 < current.floor
-      ? `Leégési próba. Az alapjel elérte a ${fmt.format(current.floor)} °C-os alsó határt. A víz hűlésekor a modellben nőhet a ventilátorparancs.`
-      : `Leégési próba. A modell ${fmt.format(current.requested)} °C-on tartja az addig csökkentett alapjelet. A víz hűlésekor a modellben nőhet a ventilátorparancs.`;
+      ? `Leégéskövetés: az alapjel elérte a ${fmt.format(current.floor)} °C-os vízoldali alsó határt.`
+      : `Leégéskövetés: a szabályozó ${fmt.format(current.requested)} °C-on tartja az alapjelet.`;
   else if (current.reason === 'cooling-wait')
-    label = 'A modell a vízhő csökkenésének megerősítésére vár.';
+    label = 'A szabályozó a vízhő csökkenésének megerősítésére vár.';
   else if (current.reason === 'cooling-lower')
-    label = `Leégési próba. A modell ${fmt.format(current.requested)} °C-ra csökkenti az alapjelet a hűlő vízhez igazodva.`;
+    label = `Leégéskövetés: az alapjel ${fmt.format(current.requested)} °C-ra csökkent a hűlő víz mellett.`;
   else if (current.reason === 'lower') label = 'Magas füstgáz: az alapjel egy lépéssel csökkent.';
   else if (current.reason === 'raise') label = 'Alacsonyabb füstgáz: az alapjel egy lépéssel emelkedett.';
   if (current.burnTrend === 'near-setpoint') label += ' Célérték közeli vízhő. A leégés megítélése szünetel.';
   if (current.burnTrend === 'flue-falling') label += ' Esik a füsthő. A víz még nem erősíti meg a leégésgyanút.';
   if (current.burnTrend === 'suspected-fade') label += ' Leégésgyanú. A vízhő is csökken.';
   if (current.burnTrend === 'both-cooling') label += ' A füstgáz és a víz is hűl.';
+  if (current.burnTrend === 'observing' && current.requested - current.water < settings.sigmaTaperDelta)
+    label += ' A Sigma visszaszabályozási sávban van; ezt a lehűlést nem tekinti leégésnek.';
   if (current.early) label += ' Parázstartás a maximum alatt.';
   else if (current.sustaining) label += ' A maximumnál indult gyári parázstartás.';
   if (status.textContent !== label) status.textContent = label;
   status.dataset.failed = String(current.early);
 }
 
+const trends = {
+  observing: 'Megfigyelés', 'flue-falling': 'Csökkenő füsthő',
+  'suspected-fade': 'Leégésgyanú', 'both-cooling': 'Együtt hűlés'
+};
+const reasons = {
+  'outside-observation-window': 'Az üzemi ablakon kívül', 'observing-phase': 'Égés megfigyelése',
+  hold: 'Alapjel tartása', lower: 'Alapjel csökkentése', raise: 'Alapjel emelése',
+  'water-limit': 'Vízoldali korlát', 'water-floor-raise': 'Emelés a vízoldali határig',
+  'cooling-hold': 'Tartás hűlés közben', 'cooling-lower': 'Csökkentés hűlés közben'
+};
+const loggedNumber = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 2 });
+
+function showHistoryStatus(current, timestamp) {
+  const { burnTrend, reason, fire, buffer, dhw } = current;
+  const hold = replay.holds?.find(h => current.time >= h.start && current.time < h.end);
+  let label = `${trends[burnTrend] ?? 'Nincs trendadat'} · ${reasons[reason] ?? 'Nincs döntési adat'}`;
+  if (hold) label = `Napló: ${label} · Új logika: tartás ${hold.target} °C-on`;
+  else if (replay.holds && burnTrend === 'both-cooling')
+    label = `Napló: ${label} · Új logika: az együtt hűlés már engedi a csökkentést`;
+  if (status.textContent !== label) status.textContent = label;
+  status.dataset.failed = 'false';
+  const onOff = value => value === 'on' ? 'be' : value === 'off' ? 'ki' : '—';
+  byId('history-detail').textContent = `${timestamp} · HA tűzjel: ${onOff(fire)} · Puffer: ${onOff(buffer)} · HMV: ${onOff(dhw)} · Füstgázcél: ${current.target ?? '—'} °C`;
+  markEvent(current.time);
+}
+
+function markEvent(time) {
+  const active = replay.events.findLastIndex(event => event.time <= time);
+  for (const [i, button] of Array.from(historyEvents.children).entries()) {
+    if (i === active) button.setAttribute('aria-current', 'time');
+    else button.removeAttribute('aria-current');
+  }
+}
+
 function render() {
-  const index = Number(timeline.value);
-  const current = samples[index];
-  byId('gas-value').value = fmt.format(current.gas) + ' °C';
-  byId('water-value').value = fmt.format(current.water) + ' °C';
-  byId('setpoint-value').value = fmt.format(current.applied) + ' °C';
-  byId('fan-value').value = fmt.format(Math.round(current.fan)) + '%';
-  if (baselineSamples)
-    byId('baseline-fan').value = `Jelenlegi szabállyal itt ${fmt.format(Math.round(baselineSamples[index].fan))}%`;
-  const timestamp = Math.floor(current.time / 60) + ':' + String(current.time % 60).padStart(2, '0');
-  byId('clock').textContent = timestamp + ' / 25:00';
+  const time = Number(timeline.value);
+  const current = replay ? { ...samples.findLast(row => row.time <= time), time } : samples[time];
+  const temperature = value => Number.isFinite(value) ? (replay ? loggedNumber : fmt).format(value) + ' °C' : '—';
+  byId('gas-value').value = temperature(current.gas);
+  byId('water-value').value = temperature(current.water);
+  const fan = Number.isFinite(current.fan) ? fmt.format(Math.round(current.fan)) + '%' : '—';
+  byId('setpoint-value').value = temperature(current.applied);
+  byId('fan-value').value = fan;
+  const timestamp = replay ? logTime(replay.start, time) : Math.floor(time / 60) + ':' + String(time % 60).padStart(2, '0');
+  byId('clock').textContent = replay ? timestamp : timestamp + ' / 25:00';
   timeline.setAttribute('aria-valuetext', timestamp);
-  updateStatus(current);
-  for (const chart of charts) drawChart(chart, current);
+  if (replay?.rearm) {
+    byId('old-request').value = temperature(current.oldRequest);
+    byId('new-request').value = temperature(current.newRequest);
+    const label = `Korábbi kód: ${trends[current.oldTrend]} · Új kód: ${trends[current.newTrend]}`;
+    if (status.textContent !== label) status.textContent = label;
+    status.dataset.failed = 'false';
+    byId('history-detail').textContent = `${timestamp} · Naplózott TECH-alapjel: ${temperature(current.applied)} · Ventilátor: ${fan}`;
+    markEvent(time);
+  } else if (replay) showHistoryStatus(current, timestamp);
+  else updateStatus(current);
+  for (const chart of replay ? replay.charts : charts) drawChart(chart, current);
 }
 
 function pause() {
@@ -514,22 +778,88 @@ function pause() {
   play.textContent = 'Lejátszás';
 }
 
+function loadHistory(confirmCooling) {
+  const full = historyRange.value === 'full';
+  const cursor = replay?.full === full ? Number(timeline.value) : null;
+  replay = replayHistory(decemberHistory, full);
+  if (confirmCooling) {
+    replay.holds = historyHolds(replay.rows);
+    const counts = replay.holds.map((h, i) => `${i + 1}. gyanú: ${h.steps.length} lépés`).join(' · ');
+    byId('history-note').textContent = `Kimaradó csökkentések – ${counts}. A hőmérsékletek és a ventilátorjel naplózott értékek.`;
+  } else {
+    byId('history-note').textContent = 'TECH: vízhő, alapjel és ventilátorparancs. ESP: füsthő, trend és döntés.';
+  }
+  replay.charts = [
+    { ...charts[0], low: full ? 0 : 120, high: full ? 240 : 200,
+      ticks: full ? [0, 60, 120, 180, 240] : [120, 140, 160, 180, 200] },
+    { ...charts[1], low: full ? 30 : 70, high: 90,
+      ticks: full ? [30, 45, 60, 75, 90] : [70, 75, 80, 85, 90] },
+    charts[2]
+  ];
+  startReplay(cursor ?? (full ? 0 : replay.events[0].time));
+}
+
+function loadRearm() {
+  replay = replayRearm(decemberAfternoon);
+  byId('history-note').textContent = 'A visszamelegedéskor mindkét kód 85 °C-ot kér. A színes sávok az új kód trendjét jelzik. A szaggatott vonal a korábbi kód kérése.';
+  replay.charts = [
+    { ...charts[0], low: 90, high: 130, ticks: [90, 100, 110, 120, 130] },
+    { ...charts[1], low: 65, high: 90, ticks: [65, 70, 75, 80, 85, 90],
+      traces: [['water', '#245d88'], ['newRequest', '#654f9b'], ['oldRequest', '#a64b09', true]] },
+    charts[2]
+  ];
+  startReplay(replay.events[0]?.time ?? 0);
+}
+
+function startReplay(cursor) {
+  samples = replay.rows;
+  timeline.step = replay.rearm ? '1' : '0.001';
+  timeline.max = replay.duration;
+  timeline.value = cursor;
+  historyEvents.replaceChildren();
+  for (const event of replay.events) {
+    const button = document.createElement('button');
+    const clock = document.createElement('time');
+    clock.textContent = logTime(replay.start, event.time);
+    button.append(clock, event.label);
+    button.addEventListener('click', () => {
+      pause();
+      timeline.value = event.time;
+      render();
+    });
+    historyEvents.append(button);
+  }
+  render();
+}
+
 function recompute() {
   pause();
-  settings = { enabled: inputs.enabled.checked, target: +inputs.target.value, margin: +inputs.margin.value,
-    dwell: +inputs.dwell.value, ignitionFan: +inputs.ignitionFan.value, runningFan: +inputs.runningFan.value,
-    coolingMode: inputs.coolingMode.value, maxReduction: +inputs.maxReduction.value };
+  const recorded = inputs.scenario.value === 'history';
+  const rearm = inputs.scenario.value === 'rearm';
+  document.body.classList.toggle('replay', recorded || rearm);
+  document.body.classList.toggle('rearm', rearm);
+  byId('comparison-key').hidden = !recorded && !rearm;
+  byId('comparison-key').textContent = rearm ? 'Korábbi kód' : 'Kihagyott csökkentések';
+  if (rearm) return loadRearm();
+  if (recorded) return loadHistory(true);
+  if (replay) {
+    replay = null;
+    timeline.step = '1';
+    timeline.value = 0;
+  }
+  settings = { dacEnabled: inputs.dacEnabled.checked, maxSetpoint: +inputs.maxSetpoint.value,
+    target: +inputs.target.value, margin: +inputs.margin.value,
+    sigmaTaperDelta: +inputs.sigmaTaperDelta.value,
+    dwell: +inputs.dwell.value, ignitionFan: 70, runningFan: 70,
+    coolingMode: 'follow', confirmCooling: true, maxReduction: +inputs.maxReduction.value };
   byId('scenario-description').textContent = SCENARIOS[inputs.scenario.value];
   byId('target-label').value = (settings.target - 5) + '–' + (settings.target + 5) + ' °C';
+  byId('max-setpoint-label').value = settings.maxSetpoint + ' °C';
+  byId('sigma-taper-delta-label').value = fmt.format(settings.sigmaTaperDelta) + ' °C';
   byId('margin-label').value = fmt.format(settings.margin) + ' °C';
   byId('max-reduction-label').value = settings.maxReduction + ' °C';
   byId('dwell-label').value = settings.dwell + ' s';
-  byId('ignition-fan-label').value = settings.ignitionFan + '%';
-  byId('running-fan-label').value = settings.runningFan + '%';
   samples = simulate(inputs.scenario.value, settings);
-  baselineSamples = settings.enabled && settings.coolingMode !== 'current'
-    ? simulate(inputs.scenario.value, { ...settings, coolingMode: 'current' }) : null;
-  byId('fan-comparison').hidden = !baselineSamples;
   const high = Math.max(260, Math.ceil(Math.max(...samples.map(sample => sample.gas)) / 25) * 25 + 10);
   charts[0].high = high;
   charts[0].ticks = high > 260 ? [100, 150, 200, 250, 300].filter(tick => tick <= high) : [100, 150, 200, 250];
@@ -541,25 +871,47 @@ function frame(now) {
   if (!playing) return;
   if (lastFrame !== undefined) elapsed += (now - lastFrame) * 0.08;
   lastFrame = now;
-  const index = Math.min(samples.length - 1, Math.floor(elapsed / STEP));
+  const index = Math.min(Number(timeline.max), replay ? elapsed : Math.floor(elapsed / STEP));
   if (Number(timeline.value) !== index) {
     timeline.value = index;
     render();
   }
-  if (index === samples.length - 1) pause();
+  if (index === Number(timeline.max)) pause();
   else requestAnimationFrame(frame);
 }
 
 for (const input of Object.values(inputs)) input.addEventListener('input', recompute);
+historyRange.addEventListener('input', recompute);
 timeline.addEventListener('input', () => { pause(); render(); });
+timeline.addEventListener('keydown', event => {
+  if (!replay || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  event.preventDefault();
+  pause();
+  timeline.value = Number(timeline.value) + (event.key === 'ArrowLeft' ? -1 : 1);
+  render();
+});
 play.addEventListener('click', () => {
   if (playing) { pause(); return; }
-  if (timeline.value === timeline.max) timeline.value = 0;
+  if (Number(timeline.value) === Number(timeline.max)) timeline.value = 0;
   elapsed = Number(timeline.value) * STEP;
   playing = true;
   play.textContent = 'Szünet';
   requestAnimationFrame(frame);
 });
+if (typeof decemberHistory === 'undefined') {
+  inputs.scenario.querySelector('[value="history"]').disabled = true;
+  byId('history-error').hidden = false;
+  if (inputs.scenario.value === 'history') inputs.scenario.value = 'reload';
+} else if (location.hash === '#december-24') {
+  inputs.scenario.value = 'history';
+}
+if (typeof decemberAfternoon === 'undefined') {
+  inputs.scenario.querySelector('[value="rearm"]').disabled = true;
+  byId('rearm-error').hidden = false;
+  if (inputs.scenario.value === 'rearm') inputs.scenario.value = 'reload';
+} else if (location.hash === '#ujraeszleles') {
+  inputs.scenario.value = 'rearm';
+}
 recompute();
 new ResizeObserver(render).observe(document.querySelector('.plots'));
 </script>
