@@ -530,7 +530,29 @@ void check_reload_releases_fade_hold() {
   }
 }
 
+void check_anticipates_rising_flue() {
+  const Parameters config{85,70,20,1.5f,195,40000,120000,65};
+  for (const float rate : {0.0f, 0.5f, 6.0f}) {
+    Controller c;
+    bool anticipated = false;
+    for (uint32_t s = 0; s <= 900; ++s) {
+      const auto now = s * 1000;
+      const float flue = s < 300 ? 190 : std::min(240.0f, 190 + (s - 300) * rate / 60);
+      if (s % 10 == 0) c.update_flue(rate == 0 ? 198 : flue, now);
+      if (s % 20 == 0) c.update_water(73, now);
+      const auto d = c.evaluate(now, config);
+      if (d.reason == Reason::AnticipateLower) {
+        // The first step comes before the hot band confirms a plain lower.
+        if (!anticipated) assert(c.flue() < 205 && d.requested >= 83);
+        anticipated = true;
+      }
+    }
+    assert(anticipated == (rate > 1));
+  }
+}
+
 int main() {
+  check_anticipates_rising_flue();
   check_reload_releases_fade_hold();
   replay_december_4_5();
   check_near_setpoint_hysteresis();

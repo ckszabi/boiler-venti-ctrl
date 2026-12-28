@@ -120,7 +120,8 @@ const suspicion = original.find(r => r.reason === 'cooling-lower');
 assert.equal(suspicion.burnTrend, 'suspected-fade');
 assert.equal(trial[suspicion.time].burnTrend, 'suspected-fade');
 const heldRequest = original[suspicion.time - 1].requested;
-assert.equal(heldRequest, 85);
+// Anticipation on the initial rise has already lowered the request.
+assert.equal(heldRequest, 83);
 const end = trial.find(r => r.time > suspicion.time && r.burnTrend !== 'suspected-fade');
 assert(trial.slice(suspicion.time, end.time).every(r => r.requested === heldRequest));
 assert.equal(end.burnTrend, 'both-cooling');
@@ -167,8 +168,10 @@ for (const rows of [held, followed]) {
 }
 const fadeHeld = context.simulate('fade', { ...baseSettings, coolingMode: 'hold' });
 const fadeFollowed = context.simulate('fade', { ...baseSettings, coolingMode: 'follow' });
-// The hold mode raises until Sigma is at full demand again, then holds.
-assert.equal(fadeHeld[1240].requested, 84);
+// The hold mode raises until Sigma is at full demand again, then holds. The
+// early anticipation on the initial rise lowers further first.
+assert.equal(fadeHeld[1240].requested, 83);
+assert(fadeHeld.slice(0, 200).some(row => row.reason === 'anticipate-lower'));
 assert(fadeFollowed[1240].requested < fadeHeld[1240].requested);
 assert.equal(fadeFollowed.at(-1).requested, 77);
 for (const maxReduction of [8, 12, 15, 20]) {

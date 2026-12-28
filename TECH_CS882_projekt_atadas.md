@@ -266,6 +266,14 @@ Az új változat folyamatosan figyeli a trendet. A Sigma-sáv a döntéseket kor
 
 A javítás C++ szintetikus próbáiban és a szimulátorban ellenőrzött; valós kazánüzemben még nem.
 
+### 2026-12-27 – Előretekintő csökkentés emelkedő füsthőnél
+
+A korábbi magas-hő ág csak akkor csökkentett, ha a szűrt füsthő a lépésköznyi ideig (alapérték 40 s) a cél + 5 °C fölött volt, és akkor is 1 °C-ot. A naplózott csúcsok előtt a füsthő 4–16 °C/perccel emelkedett, és a cél átlépése után 2–9 perccel tetőzött, ezért ez a reakció rendszerint későn jött.
+
+Az új ág a szűrt füsthő 30 másodperces ablakokban mért emelkedési sebességéből 3 percre előrebecsül. Ha a füsthő már a beállított cél fölött van, legalább 1 °C/perccel emelkedik, és a becslés a cél + 5 °C fölé esik, a vezérlő megerősítési idő nélkül csökkent (`anticipate-lower`). A lépés 1 °C, illetve 2 °C, ha a becslés a cél + 15 °C fölé esik. A lépések közötti minimum idő, a 120 másodperces égésfigyelés és a vízoldali alsó határ változatlanul érvényes; az előretekintés ezeket nem kerüli meg.
+
+A december 24-i délutáni napló visszajátszásában a 13:25-ös, 7 °C/perces emelkedésnél az új ág kb. 1,5 perccel a korábbi csökkentés előtt lépett. A 14:26-os, 220 °C-os csúcsnál a vízhő a 85 °C-os alapjel közelében volt, ezért a vízoldali határ ott semmilyen csökkentést nem engedett; az ilyen csúcsokat az alapjel módosítása nem tudja megelőzni. A 3 perces előretekintés, az 1 °C/perces küszöb és a 30 másodperces ablak próbaértékek, valós kazánüzemben még nincsenek igazolva.
+
 Kikapcsoláskor vagy érzékelőhibánál az automatikus írás leáll. A HA-ban a **Kazán automatikus DAC állapota** mutatja, hogy kézi kikapcsolás vagy szenzoradat miatti szünet történt. Szenzorhiba után a kód újraértékeli az égést, és érvényes mintákkal magától folytatja a parancsküldést, ha a kapcsoló BE állásban maradt. Az első új parancs lehet az üzemi alapjel. Kézi KI állásban a helyreálló szenzoradat sem engedélyezi a kimenetet.
 
 A DAC szünet alatt az utolsó feszültségen maradhat. Bekapcsolt kazánbemenetnél ez nem adja vissza a TECH saját kézi alapjelét. Az indulási kimenet, az I²C-szakadás utáni állapot és a visszaállás külön vizsgálandó. Az első automatikus próbát a kazántól leválasztott DAC-kal végezd. Az üzemi használathoz ellenőrizni kell a visszaállás módját, és a gyári védelmeknek működőképeseknek kell maradniuk.
