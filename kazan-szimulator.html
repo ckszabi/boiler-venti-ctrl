@@ -382,7 +382,16 @@ function chooseSetpoint(state, input, settings) {
      (coolingMode === 'follow' && state.coolingEligible &&
       (input.sampledWater >= MODEL_MIN_WATER || state.requested < maxSetpoint)));
   const normalWindow = input.sampledWater >= MODEL_MIN_WATER && input.filteredGas >= settings.target - 20;
-  const phaseAllowed = input.phase === 'run' && (normalWindow || coolingTrial);
+  // Anticipate overshoot: above the flue target and still rising fast enough
+  // to pass the hot band within the lookahead.
+  const predicted = input.filteredGas + Math.max(0, state.slope ?? 0) * MODEL_LOOKAHEAD_MIN;
+  const risingHot = !coolingTrial && input.filteredGas > settings.target &&
+    (state.slope ?? 0) >= MODEL_MIN_RISE && predicted > settings.target + 5;
+  // Ignition can overshoot before the water reaches the minimum: open the
+  // window early for a rising hot flue and keep it while the reduction is active.
+  const earlyWindow = input.sampledWater < MODEL_MIN_WATER && !state.fadeHold &&
+    input.filteredGas >= settings.target - 20 && (risingHot || state.requested < maxSetpoint);
+  const phaseAllowed = input.phase === 'run' && (normalWindow || earlyWindow || coolingTrial);
   // After a confirmed burn-out, keep the reduced request instead of returning
   // to the factory setpoint. Sensor faults, link loss and other phases release.
   if (state.fadeHold && !state.released && input.sampleFresh && !input.linkOpen &&
@@ -399,6 +408,7 @@ function chooseSetpoint(state, input, settings) {
   }
   if (!input.sampleFresh || input.linkOpen || !phaseAllowed) {
     state.fadeHold = false;
+    state.qualifyAfterFault ||= input.linkOpen || !input.sampleFresh;
     state.released ||= input.linkOpen || (!input.sampleFresh && state.hasLimited);
     state.phaseSince = null;
     state.hotSince = null;
@@ -416,12 +426,10 @@ function chooseSetpoint(state, input, settings) {
     return { floor, reason: 'water-floor-raise' };
   }
   if (floor >= maxSetpoint) return { floor, reason: 'water-limit' };
-  // Anticipate overshoot: above the flue target and still rising fast enough
-  // to pass the hot band within the lookahead.
-  const predicted = input.filteredGas + Math.max(0, state.slope ?? 0) * MODEL_LOOKAHEAD_MIN;
-  const risingHot = !coolingTrial && input.filteredGas > settings.target &&
-    (state.slope ?? 0) >= MODEL_MIN_RISE && predicted > settings.target + 5;
-  if (!input.fading && input.time - state.phaseSince < MODEL_QUALIFY_SECONDS)
+  // A fast rise skips the observation delay, except after a sample fault.
+  if (input.time - state.phaseSince >= MODEL_QUALIFY_SECONDS) state.qualifyAfterFault = false;
+  if (!input.fading && !(risingHot && !state.qualifyAfterFault) &&
+      input.time - state.phaseSince < MODEL_QUALIFY_SECONDS)
     return { floor, reason: 'qualifying' };
   if (input.burnTrend === 'flue-falling') state.coolingEligible = true;
   const settleWait = state.hasLimited ? Math.max(0, settings.dwell - (input.time - state.changedAt)) : 0;

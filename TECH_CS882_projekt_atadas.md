@@ -274,6 +274,28 @@ Az új ág a szűrt füsthő 30 másodperces ablakokban mért emelkedési sebess
 
 A december 24-i délutáni napló visszajátszásában a 13:25-ös, 7 °C/perces emelkedésnél az új ág kb. 1,5 perccel a korábbi csökkentés előtt lépett. A 14:26-os, 220 °C-os csúcsnál a vízhő a 85 °C-os alapjel közelében volt, ezért a vízoldali határ ott semmilyen csökkentést nem engedett; az ilyen csúcsokat az alapjel módosítása nem tudja megelőzni. A 3 perces előretekintés, az 1 °C/perces küszöb és a 30 másodperces ablak próbaértékek, valós kazánüzemben még nincsenek igazolva.
 
+### 2026-12-29 – Előretekintés begyújtáskor és a megfigyelési idő kihagyása
+
+A december 28-i naplóban a 238,75 °C-os begyújtási csúcs alatt a füsthő már 12:23-tól a cél fölött volt, de a vízhő 12:28-ig 70 °C alatt maradt, ezért a vezérlő nem avatkozott be. Utána a 120 másodperces égésfigyelés még két percet várt. A 14:22-es újrarakásnál a füsthő 40 °C/perccel emelkedett, és a csökkentés itt is csak a figyelési idő után indult.
+
+Változások:
+
+- Ha a füsthő a cél fölött gyorsan emelkedik, az előretekintő csökkentés 70 °C-os vízhő alatt is léphet. Ez az ablak addig marad nyitva, amíg a kért alapjel a maximum alatt van és a füsthő a cél − 20 °C fölött, így a kérés nem ugrik vissza a teljes alapjelre. A vízoldali alsó határ ekkor is érvényes.
+- Gyors emelkedésnél az előretekintés nem várja meg a 120 másodperces figyelést. Mintahiba után viszont a teljes figyelési időt ki kell várni.
+
+A december 28-i napló visszajátszásában az első csökkentés 12:23:43-kor jönne a valós 12:31 helyett, a 14:23-as rakásnál pedig 14:23:43-kor a valós 14:25:26 helyett. Kockázat: hideg kazánnál az alacsonyabb alapjel gyengébb huzatot és lassabb felfűtést adhat.
+
+### 2026-12-29 – Puffer szivattyú termosztát
+
+A `controller.yaml` a puffer relét a vízhő alapján kapcsolja. A HA-ban állítható a hideg küszöb (`Puffer Cold Temp`, alapérték 60 °C) és a meleg lekapcsolási küszöb (`Puffer Warm Off Temp`, alapérték 71 °C); a hiszterézis fix 3 °C.
+
+- A hideg küszöb alatt a relé bekapcsol, és a „meleg” állapot törlődik.
+- Felmelegedés közben a relé bekapcsolva marad; a lekapcsolási küszöb + 3 °C (alapérték 74 °C) elérésekor a vezérlő megjegyzi, hogy a víz felmelegedett.
+- Meleg állapotban a lekapcsolási küszöb alatt a relé kikapcsol, és csak a küszöb + 3 °C-nál kapcsol vissza.
+- Vízhőmérő-hibánál a relé bekapcsol.
+
+A relé a DHW reléhez hasonlóan kapcsolódik: a `relay_puffer` bekapcsolása jelenti a „bekapcsolt” állapotot, a `Puffer Relay Status` ennek negáltját mutatja.
+
 Kikapcsoláskor vagy érzékelőhibánál az automatikus írás leáll. A HA-ban a **Kazán automatikus DAC állapota** mutatja, hogy kézi kikapcsolás vagy szenzoradat miatti szünet történt. Szenzorhiba után a kód újraértékeli az égést, és érvényes mintákkal magától folytatja a parancsküldést, ha a kapcsoló BE állásban maradt. Az első új parancs lehet az üzemi alapjel. Kézi KI állásban a helyreálló szenzoradat sem engedélyezi a kimenetet.
 
 A DAC szünet alatt az utolsó feszültségen maradhat. Bekapcsolt kazánbemenetnél ez nem adja vissza a TECH saját kézi alapjelét. Az indulási kimenet, az I²C-szakadás utáni állapot és a visszaállás külön vizsgálandó. Az első automatikus próbát a kazántól leválasztott DAC-kal végezd. Az üzemi használathoz ellenőrizni kell a visszaállás módját, és a gyári védelmeknek működőképeseknek kell maradniuk.

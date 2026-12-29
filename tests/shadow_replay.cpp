@@ -551,7 +551,32 @@ void check_anticipates_rising_flue() {
   }
 }
 
+void check_anticipates_cold_ignition() {
+  const Parameters config{86,70,20,1.5f,195,30000,120000,65};
+  for (const float water : {62.0f, 73.0f}) {
+    Controller c;
+    int entered = -1, anticipated = -1;
+    bool released_on_plateau = false, released_after_fall = false;
+    for (uint32_t s = 0; s <= 1500; ++s) {
+      const auto now = s * 1000;
+      const float flue = s < 900 ? std::min(240.0f, 150 + s * 24.0f / 60) : std::max(150.0f, 240 - (s - 900) * 0.5f);
+      if (s % 10 == 0) c.update_flue(flue, now);
+      if (s % 20 == 0) c.update_water(water, now);
+      const auto d = c.evaluate(now, config);
+      if (entered < 0 && d.reason != Reason::Phase && d.reason != Reason::Waiting) entered = s;
+      if (anticipated < 0 && d.reason == Reason::AnticipateLower) anticipated = s;
+      if (anticipated >= 0 && c.flue() >= 180 && d.reason == Reason::Phase) released_on_plateau = true;
+      if (s > 1300 && d.reason == Reason::Phase && d.requested == 86) released_after_fall = true;
+    }
+    // A fast rise acts before the 120 s observation delay, even with cold water.
+    assert(entered >= 0 && anticipated >= 0 && anticipated - entered < 120);
+    assert(!released_on_plateau);
+    assert(released_after_fall);
+  }
+}
+
 int main() {
+  check_anticipates_cold_ignition();
   check_anticipates_rising_flue();
   check_reload_releases_fade_hold();
   replay_december_4_5();
