@@ -125,14 +125,14 @@ binary_sensor:
     name: "DHW Relay Status"
     id: dhw_relay
     lambda: |-
-      return !id(relay_dhw).state;
+      return id(relay_dhw).state;
     device_class: power 
 
   - platform: template
     name: "Puffer Relay Status"
     id: puffer_relay
     lambda: |-
-      return !id(relay_puffer).state;
+      return id(relay_puffer).state;
     device_class: power            
 
   - platform: template

@@ -294,7 +294,7 @@ A `controller.yaml` a puffer relét a vízhő alapján kapcsolja. A HA-ban áll�
 - Meleg állapotban a lekapcsolási küszöb alatt a relé kikapcsol, és csak a küszöb + 3 °C-nál kapcsol vissza.
 - Vízhőmérő-hibánál a relé bekapcsol.
 
-A relé a DHW reléhez hasonlóan kapcsolódik: a `relay_puffer` bekapcsolása jelenti a „bekapcsolt” állapotot, a `Puffer Relay Status` ennek negáltját mutatja.
+A relé a DHW reléhez hasonlóan kapcsolódik: a `relay_puffer` bekapcsolása jelenti a „bekapcsolt” állapotot. A `Puffer Relay Status` és a `DHW Relay Status` a szivattyú engedélyezését mutatja (`on` = engedélyezve).
 
 Kikapcsoláskor vagy érzékelőhibánál az automatikus írás leáll. A HA-ban a **Kazán automatikus DAC állapota** mutatja, hogy kézi kikapcsolás vagy szenzoradat miatti szünet történt. Szenzorhiba után a kód újraértékeli az égést, és érvényes mintákkal magától folytatja a parancsküldést, ha a kapcsoló BE állásban maradt. Az első új parancs lehet az üzemi alapjel. Kézi KI állásban a helyreálló szenzoradat sem engedélyezi a kimenetet.
 
