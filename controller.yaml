@@ -11,6 +11,10 @@ esphome:
 
 esp8266:
   board: d1_mini
+  
+packages:
+  tech_boiler_shadow: !include kazan/tech-boiler-shadow.yaml
+  tech_boiler_dac: !include kazan/tech-boiler-dac.yaml  
 
 # Enable logging, OTA, and Home Assistant API
 logger:
