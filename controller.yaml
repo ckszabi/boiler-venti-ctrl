@@ -34,6 +34,12 @@ globals:
     restore_value: yes
     initial_value: 'false'  
 
+  # Puffer: set once the water has warmed up, cleared below the cold limit
+  - id: puffer_warm
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+
 # ===== SPI Bus for MAX31855 =====
 spi:
   clk_pin: D5
@@ -125,10 +131,22 @@ binary_sensor:
       return !id(relay_puffer).state;
     device_class: power            
 
+  - platform: template
+    name: "Puffer Warm Cycle"
+    id: puffer_warm_state
+    icon: "mdi:sync"
+    lambda: |-
+      return id(puffer_warm);
+
 text_sensor:
   - platform: template
     name: "DHW Logic State"
     id: dhw_logic_state
+    icon: "mdi:state-machine"
+
+  - platform: template
+    name: "Puffer Logic State"
+    id: puffer_logic_state
     icon: "mdi:state-machine"
 
 one_wire:
@@ -183,6 +201,31 @@ number:
     restore_value: yes
     initial_value: 75  
 
+  - platform: template
+    name: "Puffer Cold Temp"
+    id: puffer_cold_temp
+    min_value: 10
+    max_value: 100
+    step: 1
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: yes
+    initial_value: 60
+
+  # The warm-up threshold is this value plus a fixed 3 °C hysteresis.
+  - platform: template
+    name: "Puffer Warm Off Temp"
+    id: puffer_warm_off_temp
+    min_value: 10
+    max_value: 100
+    step: 1
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: yes
+    initial_value: 71
+
 # ===== Relay Output =====
 switch:
   - platform: gpio
@@ -205,6 +248,37 @@ switch:
 interval:
   - interval: 5s
     then:
+      - lambda: |-
+          // Puffer thermostat: on while cold or warming up; once warm, off
+          // below the off limit and on again at off limit + 3 °C.
+          auto publish = [](const char *state) {
+            if (id(puffer_logic_state).state != state) id(puffer_logic_state).publish_state(state);
+          };
+          if (id(water_sensor_fault).state) {
+            id(relay_puffer).turn_on();
+            publish("sensor-fault");
+            return;
+          }
+          const float temp = id(water_temperature).state;
+          if (std::isnan(temp)) return;
+          const float cold_limit = id(puffer_cold_temp).state;
+          const float off_limit = id(puffer_warm_off_temp).state;
+          const float warm_limit = off_limit + 3.0f;
+
+          if (temp < cold_limit) id(puffer_warm) = false;
+          else if (temp >= warm_limit) id(puffer_warm) = true;
+
+          if (!id(puffer_warm)) {
+            id(relay_puffer).turn_on();
+            publish("cold");
+          } else if (temp >= warm_limit) {
+            id(relay_puffer).turn_on();
+            publish("warm");
+          } else if (temp < off_limit) {
+            id(relay_puffer).turn_off();
+            publish("warm-off");
+          }
+          // Between the off and warm limits the relay keeps its state.
       - lambda: |-
           // 1. Check for Critical Failure First
           if (id(water_sensor_fault).state) {

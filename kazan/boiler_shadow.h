@@ -133,6 +133,7 @@ class Controller {
       fade_hold_ = false;
       slope_started_ = false;
       flue_slope_ = 0;
+      qualify_after_fault_ = qualify_after_fault_ || sample_problem(water_status) || sample_problem(flue_status);
       reset_trend();
       return release(config, sample_problem(water_status) || sample_problem(flue_status)
                                  ? Reason::Sensor : Reason::Waiting, NAN);
@@ -179,7 +180,18 @@ class Controller {
                                           config.base - config.max_reduction}));
     const float minimum_request = std::min(floor, config.base);
     if (requested_ >= config.base) fade_hold_ = false;
-    if (!cooling_trial && (water_.value < config.minimum || filtered_flue_ < config.flue_target - 20)) {
+    // Anticipate overshoot: above the flue target and still rising fast
+    // enough to pass the hot band within the lookahead.
+    const float predicted = filtered_flue_ + std::max(0.0f, flue_slope_) * LOOKAHEAD_MIN;
+    const bool rising_hot = !cooling_trial && filtered_flue_ > config.flue_target &&
+        flue_slope_ >= MIN_RISE_PER_MIN && predicted > config.flue_target + 5;
+    // Ignition can overshoot before the water reaches the minimum: open the
+    // window early for a rising hot flue and keep it while our reduction is
+    // active, so the request does not jump back to the full setpoint.
+    const bool early_window = water_.value < config.minimum && !fade_hold_ &&
+        filtered_flue_ >= config.flue_target - 20 && (rising_hot || requested_ < config.base);
+    if (!cooling_trial && !early_window &&
+        (water_.value < config.minimum || filtered_flue_ < config.flue_target - 20)) {
       // After a confirmed burn-out, keep the reduced request instead of
       // returning to the factory setpoint. The water margin still applies.
       if (!fade_hold_) return release(config, Reason::Phase, NAN);
@@ -189,12 +201,14 @@ class Controller {
         return change(minimum_request - requested_, now, floor, Reason::WaterFloorRaise);
       return {requested_, floor, Reason::FadeHold};
     }
-    // Anticipate overshoot: above the flue target and still rising fast
-    // enough to pass the hot band within the lookahead.
-    const float predicted = filtered_flue_ + std::max(0.0f, flue_slope_) * LOOKAHEAD_MIN;
-    const bool rising_hot = !cooling_trial && filtered_flue_ > config.flue_target &&
-        flue_slope_ >= MIN_RISE_PER_MIN && predicted > config.flue_target + 5;
-    const bool qualified = fade_protection || phase_timer_.held(true, now, config.qualify_ms);
+    // A fast rise skips the observation delay, except after a sample fault,
+    // which always needs the full delay first.
+    bool qualified = fade_protection;
+    if (!qualified) {
+      const bool observed = phase_timer_.held(true, now, config.qualify_ms);
+      if (observed) qualify_after_fault_ = false;
+      qualified = observed || (rising_hot && !qualify_after_fault_);
+    }
     if (requested_ < minimum_request) {
       // Protect the water margin immediately and keep the observation window.
       return change(minimum_request - requested_, now, floor, Reason::WaterFloorRaise);
@@ -401,6 +415,7 @@ class Controller {
   float slope_ref_{0};
   uint32_t slope_at_{0};
   float flue_slope_{0};
+  bool qualify_after_fault_{false};
 };
 
 // Keep the controller out of the ESPHome-generated component declarations.
