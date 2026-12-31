@@ -63,7 +63,9 @@ for (const scenario of vm.runInContext('Object.keys(SCENARIOS)', context)) {
             for (const r of rows) {
               assert(!r.early || scenario === 'open');
               assert(!r.doorOpen || r.fan === 100);
-              assert(r.requested >= Math.min(85, r.floor));
+              // Burn-out sustain deliberately requests below the water.
+              if (r.reason === 'burnout-sustain') assert(r.requested < r.water);
+              else assert(r.requested >= Math.min(85, r.floor));
               // Suspicion may raise to undo our own Sigma throttling; confirmed cooling never raises.
               if (r.fading && r.reason === 'raise') assert.equal(r.burnTrend, 'suspected-fade');
               if (!r.sampleFresh) assert.equal(r.burnTrend, 'observing');
@@ -172,16 +174,22 @@ const fadeFollowed = context.simulate('fade', { ...baseSettings, coolingMode: 'f
 assert.equal(fadeHeld[1240].requested, 83);
 assert(fadeHeld.slice(0, 200).some(row => row.reason === 'anticipate-lower'));
 assert(fadeFollowed[1240].requested < fadeHeld[1240].requested);
-assert.equal(fadeFollowed.at(-1).requested, 77);
+// Near the end the flue is within 25 °C of the water: TECH keeps embers with
+// the fan stopped, and the request stays below the water.
+const burnoutStart = fadeFollowed.find(row => row.reason === 'burnout-sustain');
+assert(burnoutStart && burnoutStart.gas - burnoutStart.water <= 25);
+assert.equal(fadeFollowed.at(-1).reason, 'burnout-sustain');
+assert.equal(fadeFollowed.at(-1).fan, 0);
+assert(fadeFollowed.at(-1).requested < fadeFollowed.at(-1).water);
 for (const maxReduction of [8, 12, 15, 20]) {
   for (const scenario of ['fade', 'refuel', 'rising', 'sensor', 'recovered', 'open']) {
     const rows = context.simulate(scenario, { ...baseSettings, coolingMode: 'follow', maxReduction });
     for (const row of rows) {
-      assert(row.requested >= Math.min(85, row.floor));
+      if (row.reason !== 'burnout-sustain') assert(row.requested >= Math.min(85, row.floor));
       assert(!row.early || scenario === 'open');
       if (!row.sampleFresh || row.linkOpen) assert.equal(row.requested, 85);
     }
-    if (scenario === 'fade') assert(rows[1500].requested >= rows[1500].floor);
+    if (scenario === 'fade') assert(rows[1500].requested >= rows[1500].floor || rows[1500].reason === 'burnout-sustain');
   }
 }
 console.log(`${runs} simulator runs passed.`);

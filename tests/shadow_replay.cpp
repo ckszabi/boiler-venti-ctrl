@@ -77,9 +77,11 @@ void replay_december_3() {
     }
     if (s < 435*60 || s == 735*60 || s == 840*60 || s == 1309*60)
       assert(!c.fading());
-    // The small temperature gap does not clear confirmed cooling before the rebound.
+    // The small temperature gap does not clear confirmed cooling before the
+    // rebound; once the flue nears the water, burn-out sustain takes over.
     if (s >= 1040*60 && s < 1300*60)
-      assert(c.burn_trend() == BurnTrend::Cooling && decision.requested == decision.floor);
+      assert(c.burn_trend() == BurnTrend::Cooling && (decision.requested == decision.floor ||
+          (decision.reason == Reason::BurnoutSustain && c.flue() - c.water() <= cfg.burnout_flue_gap + 15)));
     if (s == 680*60 || s == 930*60) assert(c.fading());
     if ((s >= 483*60 && s < 500*60) || (s >= 809*60 && s < 826*60) ||
         (s >= 1410*60 && s < 1413*60)) assert(!c.fading());
@@ -203,7 +205,7 @@ void check_sigma_taper_cooling_is_not_fade_and_recovers() {
 void check_real_fade_at_full_sigma_demand() {
   Parameters config{85,70,20,1.5f,195,2000000,120000,65,8};
   Controller controller;
-  bool saw_confirmed_fade = false;
+  bool saw_confirmed_fade = false, saw_sustain = false;
   for (int seconds = 0; seconds <= 1400; ++seconds) {
     const auto now = static_cast<uint32_t>(seconds) * 1000;
     const float flue = seconds < 300 ? 200.0f : std::max(80.0f, 200.0f - (seconds - 300) * 0.1f);
@@ -213,11 +215,16 @@ void check_real_fade_at_full_sigma_demand() {
     const auto decision = controller.evaluate(now, config);
     if (controller.burn_trend() == BurnTrend::Cooling) {
       saw_confirmed_fade = true;
+      if (decision.reason == Reason::BurnoutSustain) {
+        saw_sustain = true;
+        assert(decision.requested < controller.water());
+        continue;
+      }
       assert(decision.reason == Reason::CoolingLower || decision.reason == Reason::CoolingHold);
       assert(decision.requested - controller.water() >= config.sigma_full_fan_delta - 1);
     }
   }
-  assert(saw_confirmed_fade);
+  assert(saw_confirmed_fade && saw_sustain);
 }
 
 void check_flue_target_change_restarts_dwell() {
@@ -522,7 +529,7 @@ void check_reload_releases_fade_hold() {
       if (d.reason == Reason::ReloadRelease) {
         released = true;
         assert(d.requested == 85);
-        assert(c.flue() >= trough + 20 && c.flue() < trough + 25);
+        assert(c.flue() >= trough + 10 && c.flue() < trough + 25);
       }
     }
     assert(held);
@@ -575,7 +582,77 @@ void check_anticipates_cold_ignition() {
   }
 }
 
+void check_burnout_sustain_and_fast_reload() {
+  const Parameters config{86,70,20,1.0f,195,30000,120000,65,8,25};
+  Controller c;
+  bool sustained = false, followed = false, released = false;
+  float sustain_flue = NAN, release_trough = NAN;
+  for (uint32_t s = 0; s <= 9000; ++s) {
+    const auto now = s * 1000;
+    float water, flue;
+    if (s < 600) { water = 78; flue = 210; }
+    else if (s < 6000) {
+      water = std::max(68.0f, 78 - (s - 600) * 0.002f);
+      flue = std::max(80.0f, 210 - (s - 600) * 0.05f);
+    } else if (s < 8000) {
+      water = 68;
+      flue = 80;
+    } else {
+      water = 68;
+      flue = std::min(200.0f, 80 + (s - 8000) * 0.5f);
+    }
+    if (s % 10 == 0) c.update_flue(flue, now);
+    if (s % 20 == 0) c.update_water(water, now);
+    const auto d = c.evaluate(now, config);
+    if (d.reason == Reason::BurnoutSustain) {
+      if (!sustained) sustain_flue = c.flue();
+      sustained = true;
+      assert(d.requested <= std::max(65.0f, std::floor(c.water()) - 3));
+      if (s > 7000 && d.requested == 65) followed = true;
+    }
+    if (s == 7990) release_trough = c.flue();
+    if (d.reason == Reason::ReloadRelease && !released) {
+      released = true;
+      assert(d.requested == 86);
+      // The fast rise releases before the 20 °C sustained-rise limit.
+      assert(c.flue() >= release_trough + 10 && c.flue() < release_trough + 20);
+    }
+  }
+  assert(sustained && sustain_flue - 75 <= 25);
+  assert(followed);
+  assert(released);
+}
+
+void check_reload_enters_window_early() {
+  const Parameters config{86,70,20,1.0f,195,30000,120000,65};
+  // The first step needs a 3-minute prediction above target + 5 °C, so the
+  // entry point depends on the rise rate: target - 40 °C only for a fast
+  // reload, about target - 10 °C for a 6 °C/min rise.
+  for (const float rate : {40.0f, 6.0f}) {
+    Controller c;
+    float first = NAN;
+    uint32_t first_at = 0;
+    for (uint32_t s = 0; s <= 2400; ++s) {
+      const auto now = s * 1000;
+      const float flue = s < 300 ? 100 : std::min(240.0f, 100 + (s - 300) * rate / 60);
+      if (s % 10 == 0) c.update_flue(flue, now);
+      if (s % 20 == 0) c.update_water(74, now);
+      const auto d = c.evaluate(now, config);
+      if (std::isnan(first) && d.reason == Reason::AnticipateLower) {
+        first = c.flue();
+        first_at = s;
+      }
+      // The early window holds the reduction instead of returning to 86.
+      if (!std::isnan(first) && s < first_at + 300 && c.flue() < 235) assert(d.requested < 86);
+    }
+    if (rate > 20) assert(first >= 155 && first < 175);
+    else assert(first > 180 && first < 196);
+  }
+}
+
 int main() {
+  check_burnout_sustain_and_fast_reload();
+  check_reload_enters_window_early();
   check_anticipates_cold_ignition();
   check_anticipates_rising_flue();
   check_reload_releases_fade_hold();

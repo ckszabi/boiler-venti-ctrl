@@ -129,7 +129,7 @@ Az ötperces minta a beérkezések változó ütemét mutatja. A kazánvíz-adat
 
 Az ESP a TECH kazánvíz-alapjelén keresztül, kis lépésekben korlátozza az égést. A TECH a tényleges kazánvíz és a célérték különbségéből szabályozza a ventilátort. A gyári Sigma beállítása határozza meg, mennyivel a célérték alatt kezdődik a lassítás. A célérték túlzott leengedése idő előtti parázstartáshoz vezethet. [Buderus üzemmódok, 24. oldal](https://www.centralinstal.ro/wp-content/uploads/2018/06/S171XX-IM.pdf#page=24) · [Sigma, 27. oldal](https://www.centralinstal.ro/wp-content/uploads/2018/06/S171XX-IM.pdf#page=27)
 
-**Kötelező működési feltétel.** Az aktív égési szakaszban a kiegészítő szabályozás a jóváhagyott maximális kazánvíz-hőmérséklet alatt csak a gyári Sigma folyamatos ventilátortartományát használhatja. Az ESP alapjelcsökkentése és jelváltása nem idézhet elő ventilátorleállást vagy parázstartást a maximum alatt. A gyári védelmeknek minden állapotban elsőbbségük van.
+**Kötelező működési feltétel.** Az aktív égési szakaszban a kiegészítő szabályozás a jóváhagyott maximális kazánvíz-hőmérséklet alatt csak a gyári Sigma folyamatos ventilátortartományát használhatja. Az ESP alapjelcsökkentése és jelváltása nem idézhet elő ventilátorleállást vagy parázstartást a maximum alatt. A gyári védelmeknek minden állapotban elsőbbségük van. Kivétel (felhasználói döntés, 2026-12-31): a megerősített leégés végén, amikor a füstgáz már alig melegebb a víznél, az ESP szándékosan parázstartásba vezeti a TECH-et (lásd a 2026-12-31-i bejegyzést).
 
 ### 5.1. Bemenetek és korlátok
 
@@ -284,6 +284,18 @@ Változások:
 - Gyors emelkedésnél az előretekintés nem várja meg a 120 másodperces figyelést. Mintahiba után viszont a teljes figyelési időt ki kell várni.
 
 A december 28-i napló visszajátszásában az első csökkentés 12:23:43-kor jönne a valós 12:31 helyett, a 14:23-as rakásnál pedig 14:23:43-kor a valós 14:25:26 helyett. Kockázat: hideg kazánnál az alacsonyabb alapjel gyengébb huzatot és lassabb felfűtést adhat.
+
+### 2026-12-31 – Korábbi belépés megrakáskor, kiégési parázstartás
+
+A december 30–31-i éjszakai napló (`history4.csv`) alapján:
+
+- **Korábbi belépés gyors emelkedésnél.** Az előretekintés a cél alatt is léphet, legkorábban a cél − 40 °C-nál, ha a szűrt füsthő legalább 5 °C/perccel emelkedik, és a 3 perces előrebecslés a cél + 5 °C fölé esik. A belépési pont tehát az emelkedés sebességétől függ: a cél − 40 °C-hoz legalább kb. 15 °C/perc kell, 6 °C/percnél a belépés kb. a cél − 10 °C körül van. Az üzemi ablak a cél − 20 °C alatt is nyitva marad, amíg a gyors emelkedés tart és a kért érték a maximum alatt van. A visszajátszásban a 21:39-es megrakásnál (40–78 °C/perc) az első csökkentés 163 °C-nál, 21:40:12-kor jönne a valós 21:40:53 helyett, és 76 °C-ot 21:42:12-re érne el. A csúcsot ez sem szünteti meg: a valós naplóban a füsthő 11–19%-os ventilátor mellett is 15 percig 220 °C fölött maradt.
+- **Kiégési parázstartás (`burnout-sustain`).** Megerősített együttes hűlés vagy leégés végi tartás után, ha a szűrt füsthő nem emelkedik és legfeljebb a HA-ban állítható **Kiégés füstgáz–víz különbség** (alap 25 °C) értékkel melegebb a víznél, a vezérlő a helyi vízhő egész része − 3 °C-ot kéri, legalább 65 °C-ot. A TECH a saját, a helyinél kb. 1,5–2 °C-kal alacsonyabb vízhőjével eléri ezt az értéket, és parázstartásba (Supraveghere) lép: a ventilátor áll, csak időnként fut rövid ideig. A kért érték a hűlő vízzel együtt csökken, így a TECH nem kerül 5 °C-kal az alapjel alá, ami visszakapcsolná normál üzembe. A visszajátszásban a parázstartás 1:30-kor indulna, a TECH saját tűz-vége jelzése (3:56) előtt kb. 2,5 órával.
+- **Megrakás felismerése parázstartásból.** A leégési mélypont fölötti 20 °C-os emelkedés mellett most az is új tüzelésnek számít, ha a füsthő legalább 10 °C-kal a mélypont fölött van és legalább 5 °C/perccel emelkedik (`reload-release`). Ilyenkor a vezérlő visszaadja a teljes alapjelet; a TECH a víz és az alapjel közti legalább 5 °C-os különbség miatt visszavált normál üzembe.
+
+A Buderus útmutató szerint a TECH teljes kiégést (Ardere completă) akkor jelez, ha a kazánvíz 45 percen belül 5 °C-ot hűl és közben nem melegszik vissza; a füsthőt ehhez nem használja. Ezért késik, ha a parázs még tartja a víz hőmérsékletét. A parázstartás ventilátorműködését az útmutató főmenü-táblázata szerint a **Menţinere putere** (parázstartási teljesítmény, 1–100%), a **Modul de siguranță** (futásidő, 5–120 s) és a **Întrerupere timp de lucru suflantă la Supraveghere** (szünet, 1–60 s) paraméter állítja. [Üzemmódok és paraméterek, 24–25. oldal](https://www.centralinstal.ro/wp-content/uploads/2018/06/S171XX-IM.pdf#page=24)
+
+Kockázatok: a 25 °C-os küszöb, a 3 °C-os ráhagyás és a gyors megrakás 10 °C-os, illetve 5 °C/perces küszöbe próbaérték. Ha a TECH a parázstartásban ajtónyitáskor nem indítja a ventilátort, a megrakás csak lassabban emeli a füsthőt, és a felismerés később jön.
 
 ### 2026-12-29 – Puffer szivattyú termosztát
 

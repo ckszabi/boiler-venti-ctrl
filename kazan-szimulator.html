@@ -223,6 +223,15 @@ const MODEL_RELOAD_RISE = 20;
 const MODEL_SLOPE_WINDOW = 30;
 const MODEL_LOOKAHEAD_MIN = 3;
 const MODEL_MIN_RISE = 1;
+// Trial values: a reload rose 40 °C/min; such a rise opens the window 40 °C
+// below the flue target, and 10 °C above the burn-out trough means a reload.
+const MODEL_FAST_RISE = 5;
+const MODEL_EARLY_ENTRY = 40;
+const MODEL_RELOAD_FAST_RISE = 10;
+// Burn-out sustain: flue within this many °C of the water; request this many
+// °C below the local water so TECH (reading lower) reaches its setpoint.
+const MODEL_BURNOUT_GAP = 25;
+const MODEL_BURNOUT_MARGIN = 3;
 
 function coolingAllowsStep(trend, confirmCooling) {
   return trend === 'both-cooling' || (!confirmCooling && trend === 'suspected-fade');
@@ -363,13 +372,35 @@ function chooseSetpoint(state, input, settings) {
   if (state.requested >= maxSetpoint) state.fadeHold = false;
   if (state.fadeHold && input.sampleFresh && !input.linkOpen) {
     state.fadeTrough = Math.min(state.fadeTrough, input.filteredGas);
-    if (input.filteredGas >= state.fadeTrough + MODEL_RELOAD_RISE) {
-      // A sustained rise above the burn-out trough means a new load: return
-      // the full setpoint so Sigma can give ignition draft.
-      Object.assign(state, { fadeHold: false, coolingEligible: false, trend: null, requested: maxSetpoint,
-        phaseSince: null, hotSince: null, coldSince: null });
+    const rise = input.filteredGas - state.fadeTrough;
+    if (rise >= MODEL_RELOAD_RISE || (rise >= MODEL_RELOAD_FAST_RISE && (state.slope ?? 0) >= MODEL_FAST_RISE)) {
+      // A sustained or fast rise above the burn-out trough means a new load:
+      // return the full setpoint so Sigma can give ignition draft.
+      Object.assign(state, { fadeHold: false, burnout: false, coolingEligible: false, trend: null,
+        requested: maxSetpoint, phaseSince: null, hotSince: null, coldSince: null });
       return { floor, reason: 'reload-release' };
     }
+  }
+  // Final burn-out: the flue barely exceeds the water. Request just below the
+  // water so TECH keeps embers with the fan stopped, following the water down.
+  if (input.sampleFresh && !input.linkOpen && input.phase === 'run' && !state.released) {
+    if (!state.burnout && (input.burnTrend === 'both-cooling' || state.fadeHold) && (state.slope ?? 0) <= 0.5 &&
+        input.filteredGas - input.sampledWater <= (settings.burnoutGap ?? MODEL_BURNOUT_GAP)) {
+      if (!state.fadeHold) state.fadeTrough = input.filteredGas;
+      Object.assign(state, { burnout: true, fadeHold: true });
+    }
+    if (state.burnout) {
+      state.hotSince = null;
+      state.coldSince = null;
+      const sustain = Math.max(MODEL_MIN_SETPOINT, Math.floor(input.sampledWater) - MODEL_BURNOUT_MARGIN);
+      if (state.requested > sustain) {
+        state.requested = sustain;
+        state.changedAt = input.time;
+      }
+      return { floor, reason: 'burnout-sustain' };
+    }
+  } else {
+    state.burnout = false;
   }
   // When our own reduction has put Sigma into its taper band, falling flue may
   // be self-inflicted: raise instead of holding until full demand returns.
@@ -383,14 +414,17 @@ function chooseSetpoint(state, input, settings) {
       (input.sampledWater >= MODEL_MIN_WATER || state.requested < maxSetpoint)));
   const normalWindow = input.sampledWater >= MODEL_MIN_WATER && input.filteredGas >= settings.target - 20;
   // Anticipate overshoot: above the flue target and still rising fast enough
-  // to pass the hot band within the lookahead.
-  const predicted = input.filteredGas + Math.max(0, state.slope ?? 0) * MODEL_LOOKAHEAD_MIN;
-  const risingHot = !coolingTrial && input.filteredGas > settings.target &&
-    (state.slope ?? 0) >= MODEL_MIN_RISE && predicted > settings.target + 5;
-  // Ignition can overshoot before the water reaches the minimum: open the
-  // window early for a rising hot flue and keep it while the reduction is active.
-  const earlyWindow = input.sampledWater < MODEL_MIN_WATER && !state.fadeHold &&
-    input.filteredGas >= settings.target - 20 && (risingHot || state.requested < maxSetpoint);
+  // to pass the hot band within the lookahead. A fast rise (reload) already
+  // counts from well below the target.
+  const slope = state.slope ?? 0;
+  const predicted = input.filteredGas + Math.max(0, slope) * MODEL_LOOKAHEAD_MIN;
+  const fastRise = slope >= MODEL_FAST_RISE && input.filteredGas >= settings.target - MODEL_EARLY_ENTRY;
+  const risingHot = !coolingTrial && slope >= MODEL_MIN_RISE && predicted > settings.target + 5 &&
+    (input.filteredGas > settings.target || fastRise);
+  // Open the window early for a rising hot flue (cold water or a reload below
+  // the normal band) and keep it while the reduction is active.
+  const earlyWindow = !state.fadeHold && (risingHot || (state.requested < maxSetpoint &&
+    (fastRise || (input.sampledWater < MODEL_MIN_WATER && input.filteredGas >= settings.target - 20))));
   const phaseAllowed = input.phase === 'run' && (normalWindow || earlyWindow || coolingTrial);
   // After a confirmed burn-out, keep the reduced request instead of returning
   // to the factory setpoint. Sensor faults, link loss and other phases release.
@@ -575,7 +609,8 @@ function simulate(scenario, settings) {
     }
     if (!sustaining && phase === 'run' && gap <= 0) {
       sustaining = true;
-      early = water < maxSetpoint;
+      // Burn-out sustain is the intended ember-keeping mode, not a failure.
+      early = water < maxSetpoint && !state.burnout;
     }
     let fan = 0;
     if (doorOpen) fan = 100;
@@ -765,7 +800,8 @@ function updateStatus(current) {
   else if (current.reason === 'cooling-lower')
     label = `Leégéskövetés: az alapjel ${fmt.format(current.requested)} °C-ra csökkent a hűlő víz mellett.`;
   else if (current.reason === 'lower') label = 'Magas füstgáz: az alapjel egy lépéssel csökkent.';
-  else if (current.reason === 'anticipate-lower') label = 'A füsthő a cél fölött gyorsan emelkedik: előretekintő csökkentés a csúcs előtt.';
+  else if (current.reason === 'anticipate-lower') label = 'A füsthő gyorsan emelkedik: előretekintő csökkentés a csúcs előtt.';
+  else if (current.reason === 'burnout-sustain') label = 'Kiégés: a füstgáz alig melegebb a víznél, az alapjel a vízhő alatt, a TECH parázstartásban.';
   else if (current.reason === 'raise') label = 'Alacsonyabb füstgáz: az alapjel egy lépéssel emelkedett.';
   if (current.burnTrend === 'near-setpoint') label += ' Célérték közeli vízhő. A leégés megítélése szünetel.';
   if (current.burnTrend === 'flue-falling') label += ' Esik a füsthő. A víz még nem erősíti meg a leégésgyanút.';
@@ -790,7 +826,7 @@ const reasons = {
   'water-limit': 'Vízoldali korlát', 'water-floor-raise': 'Emelés a vízoldali határig',
   'cooling-hold': 'Tartás hűlés közben', 'cooling-lower': 'Csökkentés hűlés közben',
   'fade-end-hold': 'Alacsony alapjel tartása leégés után', 'reload-release': 'Új tüzelés: teljes alapjel',
-  'anticipate-lower': 'Előretekintő csökkentés'
+  'anticipate-lower': 'Előretekintő csökkentés', 'burnout-sustain': 'Kiégés: parázstartás'
 };
 const loggedNumber = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 2 });
 

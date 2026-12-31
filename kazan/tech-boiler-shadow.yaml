@@ -107,6 +107,21 @@ number:
     initial_value: 20
     set_action: *save_shadow_settings
 
+  - platform: template
+    id: tech_burnout_flue_gap
+    name: "Kiégés füstgáz–víz különbség"
+    device_id: tech_boiler_device
+    entity_category: config
+    unit_of_measurement: "°C"
+    min_value: 5
+    max_value: 60
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 25
+    set_action: *save_shadow_settings
+
 script:
   - id: tech_boiler_decision
     parameters:
@@ -214,8 +229,9 @@ interval:
           const float water_allowance = read_setting(id(tech_shadow_water_allowance), 1.5f);
           const float max_reduction = read_setting(id(tech_control_max_reduction), 20.0f);
           const auto dwell_ms = static_cast<uint32_t>(1000.0f * read_setting(id(tech_control_dwell), 40.0f));
+          const float burnout_flue_gap = read_setting(id(tech_burnout_flue_gap), 25.0f);
           const boiler_shadow::Parameters config{max_setpoint, 70, max_reduction, water_allowance, flue_target,
-                                                 dwell_ms, 120000, 65, sigma_taper_delta};
+                                                 dwell_ms, 120000, 65, sigma_taper_delta, burnout_flue_gap};
           static auto previous_trend = boiler_shadow::BurnTrend::Observing;
           static auto previous_reason = boiler_shadow::Reason::Waiting;
           static float previous_request = NAN;

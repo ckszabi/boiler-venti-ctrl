@@ -6,7 +6,7 @@
 
 namespace boiler_shadow {
 
-enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease, AnticipateLower };
+enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease, AnticipateLower, BurnoutSustain };
 enum class BurnTrend : uint8_t { Observing, NearSetpoint, FlueFalling, Suspected, Cooling };
 enum class SampleHealth : uint8_t { Ok, Waiting, Missing, Invalid, Stale };
 
@@ -35,6 +35,7 @@ struct Parameters {
   uint32_t qualify_ms;
   float minimum_setpoint{70};
   float sigma_full_fan_delta{8};
+  float burnout_flue_gap{25};
 };
 
 struct Decision {
@@ -68,6 +69,7 @@ inline const char *reason_name(Reason reason) {
     case Reason::FadeHold: return "fade-end-hold";
     case Reason::ReloadRelease: return "reload-release";
     case Reason::AnticipateLower: return "anticipate-lower";
+    case Reason::BurnoutSustain: return "burnout-sustain";
   }
   return "unknown";
 }
@@ -131,6 +133,7 @@ class Controller {
       cooling_eligible_ = false;
       stepped_ = false;
       fade_hold_ = false;
+      burnout_ = false;
       slope_started_ = false;
       flue_slope_ = 0;
       qualify_after_fault_ = qualify_after_fault_ || sample_problem(water_status) || sample_problem(flue_status);
@@ -154,14 +157,36 @@ class Controller {
 
     if (fade_hold_) {
       fade_trough_ = std::min(fade_trough_, filtered_flue_);
-      if (filtered_flue_ >= fade_trough_ + RELOAD_RISE_C) {
-        // A sustained rise above the burn-out trough means a new load:
-        // return the full setpoint so Sigma can give ignition draft.
+      const float rise = filtered_flue_ - fade_trough_;
+      if (rise >= RELOAD_RISE_C || (rise >= RELOAD_FAST_RISE_C && flue_slope_ >= FAST_RISE_PER_MIN)) {
+        // A sustained or fast rise above the burn-out trough means a new
+        // load: return the full setpoint so Sigma can give ignition draft.
         fade_hold_ = false;
+        burnout_ = false;
         cooling_eligible_ = false;
         reset_trend();
         return release(config, Reason::ReloadRelease, NAN);
       }
+    }
+
+    const float floor = std::ceil(std::max({config.minimum_setpoint, water_.value + config.water_allowance,
+                                          config.base - config.max_reduction}));
+    // Final burn-out: the flue barely exceeds the water, so nothing burns.
+    // Request just below the current water so TECH enters its ember-keeping
+    // mode with the fan stopped, and follow the cooling water down so TECH
+    // never drops 5 °C below the request and restarts the fan.
+    if (!burnout_ && (burn_trend_ == BurnTrend::Cooling || fade_hold_) && flue_slope_ <= 0.5f &&
+        filtered_flue_ - water_.value <= config.burnout_flue_gap) {
+      burnout_ = true;
+      if (!fade_hold_) fade_trough_ = filtered_flue_;
+      fade_hold_ = true;
+    }
+    if (burnout_) {
+      hot_timer_.running = false;
+      cold_timer_.running = false;
+      const float sustain = std::max(config.minimum_setpoint, std::floor(water_.value) - BURNOUT_MARGIN_C);
+      if (requested_ > sustain) return change(sustain - requested_, now, floor, Reason::BurnoutSustain);
+      return {requested_, floor, Reason::BurnoutSustain};
     }
 
     // When our own reduction has put Sigma into its taper band, falling flue
@@ -176,20 +201,21 @@ class Controller {
     const bool cooling_trial = !own_throttle && (fade_protection || (stepped_ && requested_ < config.base &&
         (burn_trend_ == BurnTrend::FlueFalling || fading())) ||
         (cooling_eligible_ && (water_.value >= config.minimum || requested_ < config.base)));
-    const float floor = std::ceil(std::max({config.minimum_setpoint, water_.value + config.water_allowance,
-                                          config.base - config.max_reduction}));
     const float minimum_request = std::min(floor, config.base);
     if (requested_ >= config.base) fade_hold_ = false;
     // Anticipate overshoot: above the flue target and still rising fast
-    // enough to pass the hot band within the lookahead.
+    // enough to pass the hot band within the lookahead. A fast rise (reload)
+    // already counts from well below the target.
     const float predicted = filtered_flue_ + std::max(0.0f, flue_slope_) * LOOKAHEAD_MIN;
-    const bool rising_hot = !cooling_trial && filtered_flue_ > config.flue_target &&
-        flue_slope_ >= MIN_RISE_PER_MIN && predicted > config.flue_target + 5;
-    // Ignition can overshoot before the water reaches the minimum: open the
-    // window early for a rising hot flue and keep it while our reduction is
-    // active, so the request does not jump back to the full setpoint.
-    const bool early_window = water_.value < config.minimum && !fade_hold_ &&
-        filtered_flue_ >= config.flue_target - 20 && (rising_hot || requested_ < config.base);
+    const bool fast_rise = flue_slope_ >= FAST_RISE_PER_MIN &&
+        filtered_flue_ >= config.flue_target - EARLY_ENTRY_C;
+    const bool rising_hot = !cooling_trial && flue_slope_ >= MIN_RISE_PER_MIN &&
+        predicted > config.flue_target + 5 && (filtered_flue_ > config.flue_target || fast_rise);
+    // Open the window early for a rising hot flue (cold water or a reload
+    // below the normal band) and keep it while our reduction is active, so
+    // the request does not jump back to the full setpoint.
+    const bool early_window = !fade_hold_ && (rising_hot || (requested_ < config.base &&
+        (fast_rise || (water_.value < config.minimum && filtered_flue_ >= config.flue_target - 20))));
     if (!cooling_trial && !early_window &&
         (water_.value < config.minimum || filtered_flue_ < config.flue_target - 20)) {
       // After a confirmed burn-out, keep the reduced request instead of
@@ -330,6 +356,15 @@ class Controller {
   static constexpr uint32_t SLOPE_WINDOW_MS = 30000;
   static constexpr float LOOKAHEAD_MIN = 3;
   static constexpr float MIN_RISE_PER_MIN = 1;
+  // Trial values: a reload rose 40 °C/min; the window opens 40 °C below the
+  // flue target for such a rise.
+  static constexpr float FAST_RISE_PER_MIN = 5;
+  static constexpr float EARLY_ENTRY_C = 40;
+  // A fast rise this far above the burn-out trough is a reload.
+  static constexpr float RELOAD_FAST_RISE_C = 10;
+  // The local water reads about 1.5-2 °C above TECH's; stay below TECH's
+  // water but well inside its 5 °C restart band.
+  static constexpr float BURNOUT_MARGIN_C = 3;
 
   struct Sample {
     float value{0};
@@ -416,6 +451,7 @@ class Controller {
   uint32_t slope_at_{0};
   float flue_slope_{0};
   bool qualify_after_fault_{false};
+  bool burnout_{false};
 };
 
 // Keep the controller out of the ESPHome-generated component declarations.
