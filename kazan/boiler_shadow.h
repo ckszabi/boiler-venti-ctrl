@@ -6,7 +6,7 @@
 
 namespace boiler_shadow {
 
-enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease, AnticipateLower, BurnoutSustain };
+enum class Reason : uint8_t { Waiting, Qualifying, Sensor, Phase, WaterLimit, WaterFloorRaise, Hold, Lower, Raise, CoolingHold, CoolingLower, FadeHold, ReloadRelease, AnticipateLower, BurnoutSustain, FadeLower };
 enum class BurnTrend : uint8_t { Observing, NearSetpoint, FlueFalling, Suspected, Cooling };
 enum class SampleHealth : uint8_t { Ok, Waiting, Missing, Invalid, Stale };
 
@@ -70,6 +70,7 @@ inline const char *reason_name(Reason reason) {
     case Reason::ReloadRelease: return "reload-release";
     case Reason::AnticipateLower: return "anticipate-lower";
     case Reason::BurnoutSustain: return "burnout-sustain";
+    case Reason::FadeLower: return "fade-end-lower";
   }
   return "unknown";
 }
@@ -114,6 +115,8 @@ class Controller {
       previous_base_ = config.base;
       hot_timer_.running = false;
       cold_timer_.running = false;
+      // A new maximum is an explicit user decision: drop a pending rollback.
+      reload_pending_ = false;
       if (requested_ > config.base) {
         requested_ = config.base;
         last_change_ = now;
@@ -134,7 +137,9 @@ class Controller {
       stepped_ = false;
       fade_hold_ = false;
       burnout_ = false;
+      reload_pending_ = false;
       slope_started_ = false;
+      slow_started_ = false;
       flue_slope_ = 0;
       qualify_after_fault_ = qualify_after_fault_ || sample_problem(water_status) || sample_problem(flue_status);
       reset_trend();
@@ -142,6 +147,10 @@ class Controller {
                                  ? Reason::Sensor : Reason::Waiting, NAN);
     }
     update_slope(now);
+    slow_flue_ = slow_started_ ? slow_flue_ + (1.0f - std::exp(-static_cast<float>(now - slow_at_) / 60000.0f)) *
+        (filtered_flue_ - slow_flue_) : filtered_flue_;
+    slow_started_ = true;
+    slow_at_ = now;
     const bool full_fan_demand = requested_ - water_.value >= config.sigma_full_fan_delta;
     const float near_limit = config.base - config.water_allowance;
     const bool still_near = burn_trend_ == BurnTrend::NearSetpoint && water_.value > near_limit - 1;
@@ -156,16 +165,37 @@ class Controller {
       cooling_eligible_ = false;
 
     if (fade_hold_) {
-      fade_trough_ = std::min(fade_trough_, filtered_flue_);
+      // The slow flue ignores short dips (door opening, stirring the embers),
+      // so a dip and its recovery do not look like a rise above the trough.
+      fade_trough_ = std::min(fade_trough_, slow_flue_);
       const float rise = filtered_flue_ - fade_trough_;
-      if (rise >= RELOAD_RISE_C || (rise >= RELOAD_FAST_RISE_C && flue_slope_ >= FAST_RISE_PER_MIN)) {
-        // A sustained or fast rise above the burn-out trough means a new
-        // load: return the full setpoint so Sigma can give ignition draft.
+      if (rise >= RELOAD_RISE_C) {
+        // A sustained rise above the burn-out trough means a new load:
+        // return the full setpoint so Sigma can give ignition draft.
+        reload_pending_ = true;
+        reload_at_ = now;
+        reload_request_ = requested_;
         fade_hold_ = false;
         burnout_ = false;
         cooling_eligible_ = false;
         reset_trend();
         return release(config, Reason::ReloadRelease, NAN);
+      }
+    }
+    if (reload_pending_) {
+      if (filtered_flue_ >= config.flue_target - 20) {
+        reload_pending_ = false;
+      } else if (now - reload_at_ >= RELOAD_MAX_MS ||
+                 (now - reload_at_ >= RELOAD_CONFIRM_MS && flue_slope_ < MIN_RISE_PER_MIN)) {
+        // No real burn followed the release; a slow but steady rise gets
+        // more time, up to a bounded limit.
+        // No real burn followed the release: return to the reduced request.
+        reload_pending_ = false;
+        fade_hold_ = true;
+        fade_trough_ = slow_flue_;
+        requested_ = std::min(reload_request_, config.base);
+        last_change_ = now;
+        stepped_ = true;
       }
     }
 
@@ -176,9 +206,9 @@ class Controller {
     // mode with the fan stopped, and follow the cooling water down so TECH
     // never drops 5 °C below the request and restarts the fan.
     if (!burnout_ && (burn_trend_ == BurnTrend::Cooling || fade_hold_) && flue_slope_ <= 0.5f &&
-        filtered_flue_ - water_.value <= config.burnout_flue_gap) {
+        std::max(filtered_flue_, slow_flue_) - water_.value <= config.burnout_flue_gap) {
       burnout_ = true;
-      if (!fade_hold_) fade_trough_ = filtered_flue_;
+      if (!fade_hold_) fade_trough_ = slow_flue_;
       fade_hold_ = true;
     }
     if (burnout_) {
@@ -225,6 +255,12 @@ class Controller {
       cold_timer_.running = false;
       if (requested_ < minimum_request)
         return change(minimum_request - requested_, now, floor, Reason::WaterFloorRaise);
+      // Follow the cooling water down so Sigma stays in its taper band and
+      // the fan does not speed up while the embers die. Not while the flue
+      // is recovering.
+      if ((!stepped_ || now - last_change_ >= config.dwell_ms) && requested_ - 1 >= floor &&
+          flue_slope_ <= 0.5f && filtered_flue_ < config.flue_target - 20)
+        return change(-1, now, floor, Reason::FadeLower);
       return {requested_, floor, Reason::FadeHold};
     }
     // A fast rise skips the observation delay, except after a sample fault,
@@ -248,7 +284,7 @@ class Controller {
       hot_timer_.running = false;
       cold_timer_.running = false;
       if (burn_trend_ == BurnTrend::Cooling && can_step && requested_ - 1 >= floor) {
-        if (!fade_hold_) fade_trough_ = filtered_flue_;
+        if (!fade_hold_) fade_trough_ = slow_flue_;
         fade_hold_ = true;
         return change(-1, now, floor, Reason::CoolingLower);
       }
@@ -361,7 +397,10 @@ class Controller {
   static constexpr float FAST_RISE_PER_MIN = 5;
   static constexpr float EARLY_ENTRY_C = 40;
   // A fast rise this far above the burn-out trough is a reload.
-  static constexpr float RELOAD_FAST_RISE_C = 10;
+  // A reload that does not reach the burn window within this time was a
+  // false alarm: return to the reduced request.
+  static constexpr uint32_t RELOAD_CONFIRM_MS = 300000;
+  static constexpr uint32_t RELOAD_MAX_MS = 900000;
   // The local water reads about 1.5-2 °C above TECH's; stay below TECH's
   // water but well inside its 5 °C restart band.
   static constexpr float BURNOUT_MARGIN_C = 3;
@@ -452,6 +491,12 @@ class Controller {
   float flue_slope_{0};
   bool qualify_after_fault_{false};
   bool burnout_{false};
+  bool reload_pending_{false};
+  uint32_t reload_at_{0};
+  float reload_request_{0};
+  bool slow_started_{false};
+  uint32_t slow_at_{0};
+  float slow_flue_{0};
 };
 
 // Keep the controller out of the ESPHome-generated component declarations.

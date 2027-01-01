@@ -43,8 +43,9 @@ assert.equal(context.logTime(comparison.start, release.time), '16:56:17');
 assert.equal(comparison.rows[release.time - 1].newTrend, 'both-cooling');
 assert.equal(release.applied, 76); // The TECH readback changed after the decision.
 assert.equal(release.newTrend, 'observing');
-// The end of a confirmed fade keeps the reduced request instead of returning to 85 °C.
-assert(comparison.rows.slice(release.time).every(row => row.newRequest === release.newRequest));
+// The end of a confirmed fade keeps a reduced request instead of returning to
+// 85 °C; it only follows the cooling water down.
+assert(comparison.rows.slice(release.time).every(row => row.newRequest <= release.newRequest));
 assert(release.newRequest < 85);
 
 let runs = 0;
@@ -70,7 +71,7 @@ for (const scenario of vm.runInContext('Object.keys(SCENARIOS)', context)) {
               if (r.fading && r.reason === 'raise') assert.equal(r.burnTrend, 'suspected-fade');
               if (!r.sampleFresh) assert.equal(r.burnTrend, 'observing');
               if (!r.sampleFresh || r.linkOpen || r.phase !== 'run') assert.equal(r.requested, 85);
-              if (['raise', 'lower', 'cooling-lower'].includes(r.reason)) {
+              if (['raise', 'lower', 'cooling-lower', 'fade-end-lower'].includes(r.reason)) {
                 assert(r.time - lastStep >= dwell);
                 lastStep = r.time;
               }

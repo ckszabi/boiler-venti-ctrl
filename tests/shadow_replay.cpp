@@ -206,7 +206,7 @@ void check_real_fade_at_full_sigma_demand() {
   Parameters config{85,70,20,1.5f,195,2000000,120000,65,8};
   Controller controller;
   bool saw_confirmed_fade = false, saw_sustain = false;
-  for (int seconds = 0; seconds <= 1400; ++seconds) {
+  for (int seconds = 0; seconds <= 1700; ++seconds) {
     const auto now = static_cast<uint32_t>(seconds) * 1000;
     const float flue = seconds < 300 ? 200.0f : std::max(80.0f, 200.0f - (seconds - 300) * 0.1f);
     const float water = seconds < 300 ? 74.0f : std::max(65.0f, 74.0f - (seconds - 300) * 0.006f);
@@ -401,9 +401,11 @@ void check_cooling_restarts_after_low_rebound() {
         assert(d.requested == (confirmed ? 83 : 85));
       }
       if (s == 840) {
-        // A small rebound ends the fade; a confirmed fade keeps its low request.
-        assert(c.burn_trend() == BurnTrend::Observing && d.requested == (confirmed ? 83 : 85));
-        assert(d.reason == (confirmed ? Reason::FadeHold : Reason::Phase));
+        // A small rebound ends the fade; a confirmed fade keeps a low request
+        // and follows the water down to the floor.
+        assert(c.burn_trend() == BurnTrend::Observing);
+        if (confirmed) assert(d.requested <= 83 && (d.reason == Reason::FadeHold || d.reason == Reason::FadeLower));
+        else assert(d.requested == 85 && d.reason == Reason::Phase);
       }
       if (s < 840) continue;
       assert(c.flue() < 150);
@@ -412,9 +414,9 @@ void check_cooling_restarts_after_low_rebound() {
         continue;
       }
       if (s == 1140) assert(c.burn_trend() == BurnTrend::FlueFalling);
-      if (s == 1200) assert(c.burn_trend() == BurnTrend::Suspected && d.reason == Reason::CoolingHold);
-      if (c.burn_trend() != BurnTrend::Cooling) assert(d.requested == 83);
-      if (s == 1440) assert(c.burn_trend() == BurnTrend::Cooling && d.requested == 81);
+      if (c.burn_trend() != BurnTrend::Cooling) assert(d.requested <= 83 && d.requested >= d.floor);
+      // Following the water keeps lowering without a second confirmation.
+      if (s == 1440) assert(d.requested <= 81);
     }
   }
 }
@@ -614,8 +616,8 @@ void check_burnout_sustain_and_fast_reload() {
     if (d.reason == Reason::ReloadRelease && !released) {
       released = true;
       assert(d.requested == 86);
-      // The fast rise releases before the 20 °C sustained-rise limit.
-      assert(c.flue() >= release_trough + 10 && c.flue() < release_trough + 20);
+      // The rise counts from the slow trough, so a short dip does not count.
+      assert(c.flue() >= release_trough + 20 && c.flue() < release_trough + 30);
     }
   }
   assert(sustained && sustain_flue - 75 <= 25);
@@ -650,7 +652,52 @@ void check_reload_enters_window_early() {
   }
 }
 
+void check_reload_false_alarms() {
+  const Parameters config{86,70,20,1.0f,195,30000,120000,65};
+  // 0: a short dip and recovery (stirring); 1: a brief fast rise that never
+  // reaches the burn window; 2: a slow real reload at 6 °C/min.
+  for (const int mode : {0, 1, 2}) {
+    Controller c;
+    int releases = 0;
+    uint32_t released_at = 0;
+    float saved = NAN, previous = NAN;
+    for (uint32_t s = 0; s <= 4800; ++s) {
+      const auto now = s * 1000;
+      float water = 78, flue = 210;
+      if (s >= 600) {
+        water = std::max(72.0f, 78 - (s - 600) * 0.004f);
+        flue = std::max(115.0f, 210 - (s - 600) * 0.06f);
+      }
+      if (s >= 3000) {
+        const float t = static_cast<float>(s - 3000);
+        if (mode == 0 && t < 200) flue = t < 20 ? 105 : std::min(127.0f, 105 + (t - 20) * 0.3f);
+        if (mode == 1 && t < 200) flue = t < 60 ? 115 + t * 0.75f : std::max(115.0f, 160 - (t - 60) * 0.6f);
+        if (mode == 2) flue = std::min(210.0f, 115 + t * 0.1f);
+      }
+      if (s % 10 == 0) c.update_flue(flue, now);
+      if (s % 20 == 0) c.update_water(water, now);
+      const auto d = c.evaluate(now, config);
+      if (d.reason == Reason::ReloadRelease) {
+        ++releases;
+        released_at = s;
+        saved = previous;
+      }
+      previous = d.requested;
+      if (releases == 0 || s <= released_at) continue;
+      if (mode == 1) {
+        // Full setpoint until the deadline, then exactly the saved request.
+        if (s < released_at + 300) assert(d.requested == 86);
+        if (s == released_at + 300) assert(d.requested <= saved && d.requested < 86);
+      }
+      // The slow real reload keeps the full setpoint until the burn window.
+      if (mode == 2 && c.flue() < 175) assert(d.requested == 86);
+    }
+    assert(releases == (mode == 0 ? 0 : 1));
+  }
+}
+
 int main() {
+  check_reload_false_alarms();
   check_burnout_sustain_and_fast_reload();
   check_reload_enters_window_early();
   check_anticipates_cold_ignition();

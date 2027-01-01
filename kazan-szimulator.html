@@ -227,7 +227,8 @@ const MODEL_MIN_RISE = 1;
 // below the flue target, and 10 °C above the burn-out trough means a reload.
 const MODEL_FAST_RISE = 5;
 const MODEL_EARLY_ENTRY = 40;
-const MODEL_RELOAD_FAST_RISE = 10;
+const MODEL_RELOAD_CONFIRM = 300;
+const MODEL_RELOAD_MAX = 900;
 // Burn-out sustain: flue within this many °C of the water; request this many
 // °C below the local water so TECH (reading lower) reaches its setpoint.
 const MODEL_BURNOUT_GAP = 25;
@@ -361,32 +362,56 @@ function chooseSetpoint(state, input, settings) {
   if (!input.sampleFresh || input.linkOpen) {
     state.slopeAt = null;
     state.slope = 0;
+    state.slowAt = null;
+    state.reloadPending = false;
   } else if (state.slopeAt == null) {
     Object.assign(state, { slopeRef: input.filteredGas, slopeAt: input.time, slope: 0 });
   } else if (input.time - state.slopeAt >= MODEL_SLOPE_WINDOW) {
     state.slope = (input.filteredGas - state.slopeRef) * 60 / (input.time - state.slopeAt);
     Object.assign(state, { slopeRef: input.filteredGas, slopeAt: input.time });
   }
+  if (input.sampleFresh && !input.linkOpen) {
+    // The slow flue ignores short dips (door opening, stirring the embers).
+    state.slowFlue = state.slowAt == null ? input.filteredGas : state.slowFlue +
+      (1 - Math.exp(-(input.time - state.slowAt) / 60)) * (input.filteredGas - state.slowFlue);
+    state.slowAt = input.time;
+  }
   if (!input.sampleFresh || input.burnTrend === 'observing' || input.burnTrend === 'near-setpoint')
     state.coolingEligible = false;
+  if (state.lastMaxSetpoint !== maxSetpoint) {
+    // A new maximum is an explicit user decision: drop a pending rollback.
+    state.reloadPending = false;
+    state.lastMaxSetpoint = maxSetpoint;
+  }
   if (state.requested >= maxSetpoint) state.fadeHold = false;
   if (state.fadeHold && input.sampleFresh && !input.linkOpen) {
-    state.fadeTrough = Math.min(state.fadeTrough, input.filteredGas);
+    state.fadeTrough = Math.min(state.fadeTrough, state.slowFlue);
     const rise = input.filteredGas - state.fadeTrough;
-    if (rise >= MODEL_RELOAD_RISE || (rise >= MODEL_RELOAD_FAST_RISE && (state.slope ?? 0) >= MODEL_FAST_RISE)) {
-      // A sustained or fast rise above the burn-out trough means a new load:
-      // return the full setpoint so Sigma can give ignition draft.
-      Object.assign(state, { fadeHold: false, burnout: false, coolingEligible: false, trend: null,
+    if (rise >= MODEL_RELOAD_RISE) {
+      // A sustained rise above the burn-out trough means a new load: return
+      // the full setpoint so Sigma can give ignition draft.
+      Object.assign(state, { reloadPending: true, reloadAt: input.time, reloadRequest: state.requested,
+        fadeHold: false, burnout: false, coolingEligible: false, trend: null,
         requested: maxSetpoint, phaseSince: null, hotSince: null, coldSince: null });
       return { floor, reason: 'reload-release' };
+    }
+  }
+  if (state.reloadPending) {
+    if (input.filteredGas >= settings.target - 20) state.reloadPending = false;
+    else if (input.time - state.reloadAt >= MODEL_RELOAD_MAX ||
+             (input.time - state.reloadAt >= MODEL_RELOAD_CONFIRM && (state.slope ?? 0) < MODEL_MIN_RISE)) {
+      // No real burn followed the release: return to the reduced request.
+      Object.assign(state, { reloadPending: false, fadeHold: true, fadeTrough: state.slowFlue,
+        requested: Math.min(state.reloadRequest, maxSetpoint), changedAt: input.time, hasLimited: true });
     }
   }
   // Final burn-out: the flue barely exceeds the water. Request just below the
   // water so TECH keeps embers with the fan stopped, following the water down.
   if (input.sampleFresh && !input.linkOpen && input.phase === 'run' && !state.released) {
     if (!state.burnout && (input.burnTrend === 'both-cooling' || state.fadeHold) && (state.slope ?? 0) <= 0.5 &&
-        input.filteredGas - input.sampledWater <= (settings.burnoutGap ?? MODEL_BURNOUT_GAP)) {
-      if (!state.fadeHold) state.fadeTrough = input.filteredGas;
+        Math.max(input.filteredGas, state.slowFlue ?? input.filteredGas) - input.sampledWater <=
+          (settings.burnoutGap ?? MODEL_BURNOUT_GAP)) {
+      if (!state.fadeHold) state.fadeTrough = state.slowFlue ?? input.filteredGas;
       Object.assign(state, { burnout: true, fadeHold: true });
     }
     if (state.burnout) {
@@ -438,6 +463,14 @@ function chooseSetpoint(state, input, settings) {
       state.changedAt = input.time;
       return { floor, reason: 'water-floor-raise' };
     }
+    // Follow the cooling water down so Sigma stays in its taper band.
+    if ((!state.hasLimited || input.time - state.changedAt >= settings.dwell) && state.requested - 1 >= floor &&
+        (state.slope ?? 0) <= 0.5 && input.filteredGas < settings.target - 20) {
+      state.requested -= 1;
+      state.hasLimited = true;
+      state.changedAt = input.time;
+      return { floor, reason: 'fade-end-lower' };
+    }
     return { floor, reason: 'fade-end-hold' };
   }
   if (!input.sampleFresh || input.linkOpen || !phaseAllowed) {
@@ -475,7 +508,7 @@ function chooseSetpoint(state, input, settings) {
         canStep && state.requested - 1 >= floor) {
       state.requested -= 1;
       state.hasLimited = true;
-      if (!state.fadeHold) state.fadeTrough = input.filteredGas;
+      if (!state.fadeHold) state.fadeTrough = state.slowFlue ?? input.filteredGas;
       state.fadeHold = true;
       state.changedAt = input.time;
       return { floor, reason: 'cooling-lower' };
@@ -783,6 +816,7 @@ function updateStatus(current) {
   else if (current.reason === 'water-limit') label = 'Vízoldali korlát: további csökkentés tiltva.';
   else if (current.reason === 'water-floor-raise') label = 'A modell az új vízoldali alsó határig emelte az alapjelet.';
   else if (current.reason === 'fade-end-hold') label = 'Leégés után a modell megtartja az alacsony alapjelet.';
+  else if (current.reason === 'fade-end-lower') label = 'Leégés után az alapjel lefelé követi a hűlő vizet.';
   else if (current.reason === 'reload-release') label = 'A füsthő 20 °C-kal a leégési mélypont fölé emelkedett: új tüzelés, teljes alapjel.';
   else if (current.reason === 'hot-water-limit')
     label = `A füsthő a célsáv fölött van. Az alapjel alsó határa most ${fmt.format(current.floor)} °C a vízoldali tartalék miatt.`;
@@ -826,7 +860,8 @@ const reasons = {
   'water-limit': 'Vízoldali korlát', 'water-floor-raise': 'Emelés a vízoldali határig',
   'cooling-hold': 'Tartás hűlés közben', 'cooling-lower': 'Csökkentés hűlés közben',
   'fade-end-hold': 'Alacsony alapjel tartása leégés után', 'reload-release': 'Új tüzelés: teljes alapjel',
-  'anticipate-lower': 'Előretekintő csökkentés', 'burnout-sustain': 'Kiégés: parázstartás'
+  'anticipate-lower': 'Előretekintő csökkentés', 'burnout-sustain': 'Kiégés: parázstartás',
+  'fade-end-lower': 'Leégés után a vízhő követése'
 };
 const loggedNumber = new Intl.NumberFormat('hu-HU', { maximumFractionDigits: 2 });
 
